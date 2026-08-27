@@ -1134,3 +1134,41 @@ F5 (Version pin)    ← Nice-to-have, làm cuối
 *   **Mở thư mục dạng Single Instance**: Cải tiến cơ chế mở thư mục output và log sang dạng Single Instance qua PowerShell COM Object (`Shell.Application`), tự động khôi phục và đưa cửa sổ Explorer hiện tại lên foreground thay vì mở thêm nhiều cửa sổ mới. Sửa lỗi đường dẫn chứa khoảng trắng mở nhầm thư mục *Documents* bằng lệnh `Invoke-Item`.
 *   **Tự động ẩn cột phụ khi copy bảng**: Tích hợp thuật toán tự động lọc bỏ các cột nháp, cột phụ (bắt đầu bằng ký tự `_`, khớp với các từ khóa `phụ`/`helper`/`temp`/`nháp`/`draft` hoặc chứa nhãn dạng `[phụ]`/`(phụ)`...) khi trích xuất copy bảng từ Excel sang Word.
 *   **Đăng ký bộ lọc Jinja2 tương thích**: Đăng ký và map đầy đủ các custom filters (`filter_upper` / `upper`, `filter_num2text` / `num2text`) trong `merger.py` để tránh lỗi `UndefinedError` trên template.
+
+---
+
+## 16. Tính năng dự kiến & Đề xuất giải pháp (Chưa triển khai)
+
+### 16.1 Xử lý nội dung văn bản điều kiện If/Else theo giá trị biến trong Word
+
+**Nhu cầu:**
+Cho phép trong file Word tự động chọn hiển thị các đoạn văn bản khác nhau dựa theo giá trị của một trường dữ liệu (Ví dụ: trường `GoiThau_HTDT`).
+- Nếu `GoiThau_HTDT == 'DTRR'`: Hiển thị đoạn văn bản A (Đấu thầu rộng rãi...).
+- Nếu `GoiThau_HTDT == 'CGTTRG'`: Hiển thị đoạn văn bản B (Chào giá trực tuyến rút gọn...).
+
+**Các phương án giải pháp đề xuất (Đang chờ quyết định):**
+
+1. **Phương án 1: Dùng trực tiếp thẻ điều kiện Jinja2 trong file Word (`{% if %}` / `{% elif %}` / `{% else %}`)**
+   - *Cú pháp mẫu trong Word:*
+     ```jinja2
+     {% if GoiThau_HTDT == 'DTRR' %}
+     Đấu thầu rộng rãi trong nước qua mạng. Đấu thầu rộng rãi trong nước phù hợp với quy định tại Điều 21 Luật đấu thầu. Thực hiện đấu thầu qua mạng phù hợp với quy định tại Thông tư số 79/2025/TT-BTC.
+     {% elif GoiThau_HTDT == 'CGTTRG' %}
+     Chào giá trực tuyến rút gọn. Gói thầu mua sắm hàng hóa có giá không quá 02 tỷ đồng nên áp dụng theo hình thức chào giá trực tuyến rút gọn, phù hợp với quy định tại khoản 3 Điều 99 Nghị định số 214/2025/NĐ-CP. Thực hiện đấu thầu qua mạng phù hợp với Thông tư số 79/2025/TT-BTC ngày 04/8/2025.
+     {% else %}
+     (Nội dung mặc định)
+     {% endif %}
+     ```
+   - *Ưu điểm:* Người dùng có thể sửa đổi nội dung trực tiếp trên Word, giữ trọn vẹn định dạng phong phú (in đậm, in nghiêng, ngắt đoạn riêng cho từng trường hợp).
+   - *Nhược điểm:* File mẫu Word có thêm các thẻ code logic.
+
+2. **Phương án 2: Sử dụng Custom Filter trong Jinja2 (`| htdt_text`)**
+   - *Cú pháp mẫu trong Word:* `{{ GoiThau_HTDT | htdt_text }}`
+   - *Cách làm:* Viết hàm filter trong `kisorlib/filters.py` nhận mã `DTRR`/`CGTTRG` và trả về chuỗi văn bản tương ứng.
+   - *Ưu điểm:* Template Word rất ngắn gọn, sạch sẽ.
+   - *Nhược điểm:* Muốn sửa câu chữ quy định phải chỉnh sửa trong code/cấu hình Python; áp dụng định dạng chung của placeholder cho toàn bộ đoạn text.
+
+3. **Phương án 3: Sinh biến phụ tự động vào Data Context (Pre-computed Variable)**
+   - *Cú pháp mẫu trong Word:* `{{ NoiDung_HTDT }}`
+   - *Cách làm:* Khi engine load dữ liệu, tự động tính toán và bổ sung biến `NoiDung_HTDT` vào context trước khi render.
+

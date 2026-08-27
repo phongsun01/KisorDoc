@@ -58,8 +58,13 @@ def create_ui():
                     with gr.Column(scale=1):
                         gr.Markdown("### " + ui_labels.get("workflow_section", "Chọn Quy trình"))
                         options = service.get_options()
+                        initial_pkgs = []
+                        for opt_key in options:
+                            initial_pkgs.extend(service.get_packages(opt_key))
+                        initial_pkgs = list(dict.fromkeys(initial_pkgs))
+                        
                         option_radio = gr.Radio(choices=options, label=ui_labels.get("workflow_section", "Chọn Quy trình"))
-                        package_radio = gr.Radio(choices=[], label=ui_labels.get("package_section", "Chọn Dữ liệu"))
+                        package_radio = gr.Radio(choices=initial_pkgs, label=ui_labels.get("package_section", "Chọn Dữ liệu"))
                         _default_group = ui_labels.get("repeat_group_choices", [])
                         group_radio = gr.Radio(
                             choices=_default_group,
@@ -648,7 +653,7 @@ def create_ui():
             initial_options = service.get_options()
             return (
                 gr.update(choices=initial_options, value=None),
-                gr.update(choices=[], value=None),
+                gr.update(choices=initial_pkgs, value=None),
                 gr.update(value=[], visible=True),
                 gr.update(value="**Chọn template cần xử lý** (0 file)", visible=True),
                 gr.update(visible=False),

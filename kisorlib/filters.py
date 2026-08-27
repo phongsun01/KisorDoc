@@ -35,24 +35,40 @@ def filter_date(value):
 
 
 def filter_date_long(value):
-    val_str = str(value) if value is not None else ""
-    if not value or str(value).strip() == "":
+    val_str = str(value).strip() if value is not None else ""
+    if not val_str:
         now = datetime.now()
         return f"tháng {now.month:02d} năm {now.year}"
+    
     if "/" in val_str:
-        parts = val_str.split("/")
-        if len(parts) == 3 and all(p.strip() for p in parts):
-            day_part = parts[0]
-            month_part = parts[1]
-            year_part = parts[2]
-            try:
-                dt = datetime.strptime(
-                    f"{day_part.strip()}/{month_part.strip()}/{year_part.strip()}",
-                    "%d/%m/%Y"
-                )
-                return f"ngày {dt.day:02d} tháng {dt.month:02d} năm {dt.year}"
-            except ValueError:
-                pass
+        parts = [p.strip() for p in val_str.split("/")]
+        if len(parts) == 3:
+            day_str, month_str, year_str = parts[0], parts[1], parts[2]
+            if not day_str and not month_str and year_str:
+                return f"ngày   tháng   năm {year_str}"
+            if not day_str and month_str and year_str:
+                try:
+                    m = int(month_str)
+                    return f"ngày   tháng {m:02d} năm {year_str}"
+                except ValueError:
+                    return f"ngày   tháng {month_str} năm {year_str}"
+            if day_str and month_str and year_str:
+                try:
+                    dt = datetime.strptime(f"{day_str}/{month_str}/{year_str}", "%d/%m/%Y")
+                    return f"ngày {dt.day:02d} tháng {dt.month:02d} năm {dt.year}"
+                except ValueError:
+                    pass
+        elif len(parts) == 2:
+            first_part, year_str = parts[0], parts[1]
+            if not first_part and year_str:
+                return f"ngày   tháng   năm {year_str}"
+            if first_part and year_str:
+                try:
+                    m = int(first_part)
+                    return f"ngày   tháng {m:02d} năm {year_str}"
+                except ValueError:
+                    return f"ngày   tháng {first_part} năm {year_str}"
+
     if isinstance(value, datetime):
         return f"ngày {value.day:02d} tháng {value.month:02d} năm {value.year}"
     try:
@@ -62,7 +78,7 @@ def filter_date_long(value):
             "%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M:%S.%f"
         ]:
             try:
-                dt = datetime.strptime(str(value).strip(), fmt)
+                dt = datetime.strptime(val_str, fmt)
                 return f"ngày {dt.day:02d} tháng {dt.month:02d} năm {dt.year}"
             except ValueError:
                 continue
@@ -74,6 +90,7 @@ def filter_date_long(value):
     except Exception:
         pass
     return str(value)
+
 
 
 def filter_number(value):

@@ -23,6 +23,7 @@ class AppConfig(BaseModel):
     DanhMucFile: str = "DanhMuc"
     DefaultShow: str = "{TT}"
     DefaultKeyId: str = "ID"
+    FallbackTableFile: str = ""
 
     @property
     def data_path(self) -> Path:
@@ -58,6 +59,7 @@ def load_config() -> AppConfig:
         "DANH_MUC_FILE": "DanhMucFile",
         "DEFAULT_SHOW": "DefaultShow",
         "DEFAULT_KEY_ID": "DefaultKeyId",
+        "FALLBACK_TABLE_FILE": "FallbackTableFile",
     }
 
     data = {}

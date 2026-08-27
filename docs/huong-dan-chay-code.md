@@ -14,7 +14,7 @@ Tài liệu này hướng dẫn chi tiết cách thiết lập môi trường v�
 
 ### Bước 2.1: Chuẩn bị môi trường ảo (Virtual Environment)
 Khuyên dùng môi trường ảo để cô lập các thư viện của dự án, tránh xung đột hệ thống:
-1. Mở cửa sổ dòng lệnh (Terminal / PowerShell / Command Prompt) tại thư mục dự án `D:\Antigravity\KisorDoc`.
+1. Mở cửa sổ dòng lệnh (Terminal / PowerShell / Command Prompt) tại thư mục dự án `cd D:\Antigravity\KisorDoc`.
 2. Tạo môi trường ảo (nếu chưa có):
    ```bash
    python -m venv .venv

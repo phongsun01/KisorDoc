@@ -113,6 +113,17 @@ def copy_tables_for_file(
                     print(f"⚠️  Không tìm thấy file nguồn cấu hình: {file_val}, sử dụng mặc định: {xlsx_path.name}")
 
             ws_data = _read_excel_range(source_file, sheet, range_spec, hide_cols)
+            if ws_data is None and config.FallbackTableFile:
+                fallback_val = config.FallbackTableFile.strip()
+                if not Path(fallback_val).suffix:
+                    fallback_val += ".xlsx"
+                fallback_path = Path(fallback_val)
+                if not fallback_path.is_absolute():
+                    fallback_path = config.data_path / fallback_path
+                if fallback_path.exists() and fallback_path.resolve() != source_file.resolve():
+                    print(f"⚠️  Không tìm thấy bảng ở {source_file.name}, thử fallback sang: {fallback_path.name}")
+                    ws_data = _read_excel_range(fallback_path, sheet, range_spec, hide_cols)
+
             if ws_data is None:
                 continue
 
