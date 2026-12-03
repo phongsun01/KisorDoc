@@ -56,6 +56,15 @@ pub async fn kisor_generate(
 }
 
 #[tauri::command]
+pub async fn kisor_validate_placeholders(
+    request: KisorGenerateRequest,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, AppError> {
+    let url = state.get_config().kisor_api_url;
+    kisordoc::validate_placeholders(&state.http_client, &url, &request).await
+}
+
+#[tauri::command]
 pub async fn kisor_get_job(
     job_id: String,
     log_offset: Option<usize>,
@@ -138,6 +147,15 @@ pub fn open_folder(path: String) -> Result<(), AppError> {
         p
     };
     opener::open(&target).map_err(|e| AppError::Other(format!("Không mở được thư mục: {}", e)))
+}
+
+#[tauri::command]
+pub fn open_file(path: String) -> Result<(), AppError> {
+    let p = PathBuf::from(&path);
+    if !p.is_file() {
+        return Err(AppError::NotFound(format!("Không tìm thấy file: {}", path)));
+    }
+    opener::open(&p).map_err(|e| AppError::Other(format!("Không mở được file: {}", e)))
 }
 
 #[tauri::command]

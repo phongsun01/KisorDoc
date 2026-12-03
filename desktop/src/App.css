@@ -467,6 +467,40 @@ body, html, #root {
 .log-line-error { color: #f87171; }
 
 /* Badges */
+.file-results-wrap {
+  margin-bottom: 14px;
+  max-height: 240px;
+  overflow-y: auto;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+}
+
+.file-results-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.file-results-table th,
+.file-results-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border-color);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.file-results-table th {
+  background-color: #f8fafc;
+  font-weight: 600;
+  color: var(--text-muted);
+  position: sticky;
+  top: 0;
+}
+
+.file-results-table tr:last-child td {
+  border-bottom: none;
+}
+
 .badge-unsaved {
   display: inline-flex;
   align-items: center;

@@ -28,6 +28,7 @@ import {
   KisorOption,
   KisorPackage,
   KisorTemplate,
+  KisorPlaceholderReport,
   KisorJobStatus,
   KisorJobSummary,
   KisorLogEvent,
@@ -116,6 +117,9 @@ function App() {
   const [templateSearch, setTemplateSearch] = useState("");
   const [configRowRange, setConfigRowRange] = useState("");
   const [loadingMeta, setLoadingMeta] = useState(false);
+  const [validatingPlaceholders, setValidatingPlaceholders] = useState(false);
+  const [placeholderReport, setPlaceholderReport] =
+    useState<KisorPlaceholderReport | null>(null);
 
   // Jobs & Logs states
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
@@ -351,6 +355,7 @@ function App() {
         templates: selectedTemplates,
         config_row_range: configRowRange.trim() || null,
         dry_run: dryRun,
+        preserve_output: false,
       });
       logOffsetRef.current = 0;
       stickToBottomRef.current = true;
@@ -367,6 +372,88 @@ function App() {
       );
     } catch (e: any) {
       addToast("error", `Lỗi tạo job: ${e}`);
+    } finally {
+      setSubmittingJob(false);
+    }
+  };
+
+  const handleValidatePlaceholders = async () => {
+    if (!selectedOption) {
+      addToast("warn", "Vui lòng chọn Quy trình (Option)!");
+      return;
+    }
+    if (!selectedPackage) {
+      addToast("warn", "Vui lòng chọn Gói thầu / Dữ liệu!");
+      return;
+    }
+    if (selectedTemplates.length === 0) {
+      addToast("warn", "Vui lòng chọn ít nhất 1 file template!");
+      return;
+    }
+
+    setValidatingPlaceholders(true);
+    setPlaceholderReport(null);
+    try {
+      const report = await api.kisorValidatePlaceholders({
+        option: selectedOption,
+        package_label: selectedPackage,
+        templates: selectedTemplates,
+        config_row_range: configRowRange.trim() || null,
+        dry_run: true,
+      });
+      setPlaceholderReport(report);
+      if (report.has_issues) {
+        addToast(
+          "warn",
+          "Phát hiện placeholder thiếu hoặc ô Excel trống — xem chi tiết bên dưới!"
+        );
+      } else {
+        addToast(
+          "success",
+          `Đã quét ${report.checked_templates} template: tất cả placeholder đều có dữ liệu!`
+        );
+      }
+    } catch (e: any) {
+      addToast("error", `Lỗi quét placeholder: ${e}`);
+    } finally {
+      setValidatingPlaceholders(false);
+    }
+  };
+
+  const handleRetryFailedJob = async () => {
+    if (!activeJob?.result?.files) return;
+    const failedList = activeJob.result.files
+      .filter((f) => !f.success)
+      .map((f) => f.template_name);
+    if (failedList.length === 0) return;
+
+    const opt = activeJob.request?.option || selectedOption;
+    const pkg = activeJob.request?.package_id || selectedPackage;
+    if (!opt || !pkg) {
+      addToast("error", "Thiếu thông tin Quy trình hoặc Gói dữ liệu để chạy lại.");
+      return;
+    }
+
+    setSubmittingJob(true);
+    try {
+      const created = await api.kisorGenerate({
+        option: opt,
+        package_label: pkg,
+        templates: failedList,
+        config_row_range:
+          activeJob.request?.config_row_range ?? (configRowRange.trim() || null),
+        dry_run: false,
+        preserve_output: true,
+      });
+      logOffsetRef.current = 0;
+      stickToBottomRef.current = true;
+      setJobLogs([]);
+      setActiveJob(null);
+      setCancellingJob(false);
+      setActiveJobId(created.job_id);
+      addToast("info", `Đang chạy lại ${failedList.length} file lỗi (giữ nguyên file đã xong)...`);
+    } catch (e: any) {
+      addToast("error", `Lỗi chạy lại file lỗi: ${e}`);
     } finally {
       setSubmittingJob(false);
     }
@@ -541,6 +628,10 @@ function App() {
     totalCount > 0 ? Math.min(100, Math.round((completedCount / totalCount) * 100)) : 0;
   const isJobRunning =
     activeJob?.status === "pending" || activeJob?.status === "running";
+  const failedTemplates =
+    activeJob?.result?.files
+      ?.filter((f) => !f.success)
+      .map((f) => f.template_name) ?? [];
 
   return (
     <div className="app-container">
@@ -822,7 +913,17 @@ function App() {
                     )}
                   </div>
 
-                  <div style={{ display: "flex", gap: "12px", marginTop: "16px" }}>
+                  <div style={{ display: "flex", gap: "10px", marginTop: "16px", flexWrap: "wrap" }}>
+                    <button
+                      className="secondary-btn"
+                      style={{ flex: 1, justifyContent: "center" }}
+                      onClick={handleValidatePlaceholders}
+                      disabled={validatingPlaceholders || selectedTemplates.length === 0}
+                      title="Quét các biến {{...}} trong template và đối chiếu với dữ liệu Excel"
+                    >
+                      <Search size={16} />
+                      {validatingPlaceholders ? "Đang quét..." : "Quét Placeholder"}
+                    </button>
                     <button
                       className="secondary-btn"
                       style={{ flex: 1, justifyContent: "center" }}
@@ -833,7 +934,7 @@ function App() {
                     </button>
                     <button
                       className="primary-btn"
-                      style={{ flex: 1.5, justifyContent: "center" }}
+                      style={{ flex: 1.4, justifyContent: "center" }}
                       onClick={() => handleRunGenerate(false)}
                       disabled={submittingJob || selectedTemplates.length === 0}
                     >
@@ -842,6 +943,95 @@ function App() {
                   </div>
                 </div>
               </div>
+
+              {placeholderReport && (
+                <div className="panel-card" style={{ marginBottom: 0 }}>
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      marginBottom: "10px",
+                    }}
+                  >
+                    <h3 style={{ margin: 0 }}>
+                      Kết quả Quét Placeholder ({placeholderReport.checked_templates} template)
+                    </h3>
+                    <button
+                      className="secondary-btn sm-btn"
+                      onClick={() => setPlaceholderReport(null)}
+                    >
+                      Đóng
+                    </button>
+                  </div>
+
+                  {!placeholderReport.has_issues ? (
+                    <div className="conn-banner ok" style={{ marginTop: 0 }}>
+                      <CheckCircle size={16} />
+                      <span>
+                        Tất cả placeholder trong {placeholderReport.checked_templates} template đều có dữ liệu đầy đủ!
+                      </span>
+                    </div>
+                  ) : (
+                    <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                      {placeholderReport.not_found_templates.length > 0 && (
+                        <div className="conn-banner err" style={{ marginTop: 0, display: "block" }}>
+                          <strong>Không tìm thấy file template:</strong>{" "}
+                          {placeholderReport.not_found_templates.join(", ")}
+                        </div>
+                      )}
+                      {placeholderReport.missing_by_template.length > 0 && (
+                        <div className="conn-banner err" style={{ marginTop: 0, display: "block" }}>
+                          <strong>❌ Biến thiếu trong Excel / Tables:</strong>
+                          <ul style={{ margin: "6px 0 0 18px" }}>
+                            {placeholderReport.missing_by_template.map((item) => (
+                              <li key={item.template}>
+                                <b>{item.template}:</b> <code>{item.vars.join(", ")}</code>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                      {placeholderReport.empty_by_template.length > 0 && (
+                        <div
+                          className="conn-banner"
+                          style={{
+                            marginTop: 0,
+                            display: "block",
+                            backgroundColor: "#fffbeb",
+                            color: "#92400e",
+                            border: "1px solid #fde68a",
+                          }}
+                        >
+                          <strong>⚠️ Biến có key nhưng ô Excel đang trống:</strong>
+                          <ul style={{ margin: "6px 0 0 18px" }}>
+                            {placeholderReport.empty_by_template.map((item) => (
+                              <li key={item.template}>
+                                <b>{item.template}:</b> <code>{item.vars.join(", ")}</code>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {placeholderReport.unused_columns.length > 0 && (
+                    <details style={{ marginTop: "12px", fontSize: "13px", color: "var(--text-muted)" }}>
+                      <summary style={{ cursor: "pointer", fontWeight: 600 }}>
+                        Cột/biến Excel có dữ liệu nhưng chưa được dùng ({placeholderReport.unused_columns.length})
+                      </summary>
+                      <div style={{ marginTop: "6px", lineHeight: 1.6 }}>
+                        {placeholderReport.unused_columns.map((col) => (
+                          <code key={col} style={{ marginRight: "8px" }}>
+                            {col}
+                          </code>
+                        ))}
+                      </div>
+                    </details>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -872,7 +1062,7 @@ function App() {
                         </p>
                       )}
                     </div>
-                    <div style={{ display: "flex", gap: "8px" }}>
+                    <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
                       {isJobRunning && (
                         <button
                           className="danger-btn sm-btn"
@@ -881,6 +1071,17 @@ function App() {
                         >
                           <StopIcon size={14} />
                           {cancellingJob ? "Đang hủy..." : "Hủy job"}
+                        </button>
+                      )}
+                      {!isJobRunning && failedTemplates.length > 0 && (
+                        <button
+                          className="danger-btn sm-btn"
+                          onClick={handleRetryFailedJob}
+                          disabled={submittingJob}
+                          title="Chỉ chạy lại các file bị lỗi/chưa xong, giữ nguyên các file đã tạo"
+                        >
+                          <RotateCw size={14} />
+                          Chạy lại chỉ file lỗi ({failedTemplates.length})
                         </button>
                       )}
                       {(activeJob.status === "done" ||
@@ -918,6 +1119,72 @@ function App() {
                           style={{ width: `${progressPct}%` }}
                         />
                       </div>
+                    </div>
+                  )}
+
+                  {activeJob.result?.files && activeJob.result.files.length > 0 && (
+                    <div className="file-results-wrap">
+                      <table className="file-results-table">
+                        <thead>
+                          <tr>
+                            <th>Template / File</th>
+                            <th>Trạng thái</th>
+                            <th style={{ width: "190px" }}>Thao tác</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {activeJob.result.files.map((f, idx) => {
+                            const fileName = f.output_path
+                              ? f.output_path.split(/[\\/]/).pop()
+                              : null;
+                            return (
+                              <tr key={`${f.template_name}_${idx}`}>
+                                <td>
+                                  <div style={{ fontWeight: 500 }}>{f.template_name}</div>
+                                  {fileName && (
+                                    <div style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
+                                      {fileName}
+                                    </div>
+                                  )}
+                                </td>
+                                <td>
+                                  {f.success ? (
+                                    <span style={{ color: "#16a34a", fontWeight: 600 }}>
+                                      ✓ Thành công
+                                    </span>
+                                  ) : (
+                                    <span style={{ color: "#dc2626", fontWeight: 500 }}>
+                                      ✗ {f.error || "Lỗi"}
+                                    </span>
+                                  )}
+                                </td>
+                                <td>
+                                  {f.success && f.output_path ? (
+                                    <div style={{ display: "flex", gap: "6px" }}>
+                                      <button
+                                        className="secondary-btn sm-btn"
+                                        onClick={() => api.openFile(f.output_path!)}
+                                      >
+                                        <FileText size={13} /> Mở file
+                                      </button>
+                                      <button
+                                        className="secondary-btn sm-btn"
+                                        onClick={() => api.openFolder(f.output_path!)}
+                                      >
+                                        <FolderOpen size={13} /> Thư mục
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <span style={{ color: "var(--text-muted)", fontSize: "12px" }}>
+                                      —
+                                    </span>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
                     </div>
                   )}
 

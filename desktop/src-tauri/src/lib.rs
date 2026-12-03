@@ -47,6 +47,7 @@ pub fn run() {
             kisor_get_packages,
             kisor_get_templates,
             kisor_generate,
+            kisor_validate_placeholders,
             kisor_get_job,
             kisor_list_jobs,
             kisor_delete_job,
@@ -55,6 +56,7 @@ pub fn run() {
             kisor_save_project_config,
             kisor_download_job_zip,
             open_folder,
+            open_file,
             get_settings,
             save_settings,
         ])

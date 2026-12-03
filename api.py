@@ -49,6 +49,7 @@ from kisorlib.engine import (
     generate_documents,
     list_packages,
     list_templates,
+    validate_placeholders,
 )
 from kisorlib.config import load_config   # type: ignore
 
@@ -242,6 +243,7 @@ class GenerateAPIRequest(BaseModel):
     templates:        List[str]      # danh sách tên template (không extension)
     config_row_range: Optional[str] = None
     dry_run:          bool = False
+    preserve_output:  bool = False
     # Tương lai: webhook_url để notify khi xong
     # webhook_url: Optional[str] = None
 
@@ -261,6 +263,7 @@ class JobStatusResponse(BaseModel):
     completed_count: int = 0
     log_count:       int
     log:             List[Dict[str, Any]]
+    request:         Dict[str, Any] = {}
     result:          Optional[Dict[str, Any]]
     error:           Optional[str]
 
@@ -450,6 +453,7 @@ def create_generate_job(body: GenerateAPIRequest, background_tasks: BackgroundTa
             templates=body.templates,
             config_row_range=body.config_row_range,
             dry_run=body.dry_run,
+            preserve_output=body.preserve_output,
         )
     except Exception as exc:
         raise HTTPException(status_code=422, detail=str(exc))
@@ -462,6 +466,32 @@ def create_generate_job(body: GenerateAPIRequest, background_tasks: BackgroundTa
         status=JobStatus.PENDING,
         poll_url=f"/jobs/{job.job_id}",
     )
+
+
+@app.post("/validate-placeholders", tags=["generate"])
+def validate_job_placeholders(body: GenerateAPIRequest):
+    """
+    Quét trước toàn bộ {{...}} trong danh sách template và đối chiếu với dữ liệu Excel.
+    Trả về các biến thiếu trong Excel, biến có ô trống, và các cột Excel chưa dùng.
+    """
+    try:
+        package_id = _resolve_package_id(body.option, body.package_label)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Không resolve được package: {exc}")
+
+    try:
+        req = GenerateRequest(
+            option=body.option,
+            package_id=package_id,
+            templates=body.templates,
+            config_row_range=body.config_row_range,
+            dry_run=True,
+        )
+        return validate_placeholders(req)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
 
 
 @app.get("/jobs/{job_id}", response_model=JobStatusResponse, tags=["jobs"])
@@ -491,6 +521,7 @@ def get_job_status(job_id: str, log_offset: int = Query(0, description="Bỏ qua
         completed_count=job.completed_count,
         log_count=len(job.log),
         log=log_slice,
+        request=job.request,
         result=job.result,
         error=job.error,
     )

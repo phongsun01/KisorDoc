@@ -33,6 +33,7 @@ class GenerateRequest(BaseModel):
     output_dir:       Optional[str] = None
     config_row_range: Optional[str] = None
     dry_run:          bool          = False
+    preserve_output:  bool          = False
 
     @field_validator("option", "package_id")
     @classmethod
@@ -244,7 +245,10 @@ def generate_documents(
     # Chuẩn bị output dir
     if not request.dry_run:
         try:
-            _prepare_output_dir(output_dir, cb)
+            if request.preserve_output:
+                output_dir.mkdir(parents=True, exist_ok=True)
+            else:
+                _prepare_output_dir(output_dir, cb)
         except Exception as exc:
             _emit(cb, LEVEL_ERROR, f"Lỗi output dir: {exc}")
             return GenerateResult(success=False, error=str(exc))
@@ -326,6 +330,107 @@ def generate_documents(
         skipped          = skipped,
         duration_seconds = round(duration, 2),
     )
+
+
+def validate_placeholders(request: GenerateRequest) -> dict:
+    """
+    Quét trước toàn bộ {{...}} trong danh sách template được chọn và đối chiếu với Excel context:
+    - missing_by_template: placeholder có trong template nhưng không có key trong Excel context / Tables
+    - empty_by_template: placeholder có key trong context nhưng giá trị ô Excel đang trống
+    - unused_columns: các key/cột có dữ liệu trong Excel context nhưng không được dùng ở template nào
+    """
+    from datetime import datetime as _dt
+    import jinja2
+    from docxtpl import DocxTemplate
+    from .config import load_config
+    from .dataset import DataSet
+    from .generator import _make_jinja_env
+    from .app_helpers import make_nested_dict
+
+    cfg = load_config()
+    ds = DataSet(cfg)
+    templates_dir = cfg.template_path
+
+    flat_ctx, _, _, left_key = _build_context_for_request(ds, request, cfg, None)
+    if flat_ctx is None:
+        raise ValueError(f"Không có dữ liệu cho '{request.package_id}'")
+
+    nested_ctx = make_nested_dict(flat_ctx)
+    nested_ctx["now"] = _dt.now()
+
+    try:
+        tables_rows = ds.query("SELECT * FROM Tables")
+    except Exception:
+        tables_rows = []
+
+    table_placeholder_names = {
+        str(t.get("Name", "")).strip("{} ")
+        for t in tables_rows
+        if str(t.get(left_key, "")).strip() == request.package_id
+    }
+
+    jenv = _make_jinja_env(undefined=jinja2.Undefined)
+    used_root_vars: set[str] = set()
+    missing_by_template: list[dict] = []
+    empty_by_template: list[dict] = []
+    not_found_templates: list[str] = []
+
+    for tpl_name in request.templates:
+        tpl_path = _find_template_file(templates_dir, request.option, tpl_name)
+        if tpl_path is None:
+            not_found_templates.append(tpl_name)
+            continue
+
+        try:
+            doc = DocxTemplate(str(tpl_path))
+            undeclared = sorted(
+                v.strip()
+                for v in doc.get_undeclared_template_variables(jinja_env=jenv)
+                if v and v.strip()
+            )
+        except Exception as exc:
+            missing_by_template.append({
+                "template": tpl_name,
+                "vars": [f"Lỗi đọc template: {exc}"],
+            })
+            continue
+
+        missing_vars: list[str] = []
+        empty_vars: list[str] = []
+
+        for var in undeclared:
+            used_root_vars.add(var)
+            if var in table_placeholder_names or var == "now":
+                continue
+            if var not in nested_ctx:
+                missing_vars.append(var)
+            else:
+                val = nested_ctx.get(var)
+                if val is None or (isinstance(val, str) and val.strip() == ""):
+                    empty_vars.append(var)
+
+        if missing_vars:
+            missing_by_template.append({"template": tpl_name, "vars": missing_vars})
+        if empty_vars:
+            empty_by_template.append({"template": tpl_name, "vars": empty_vars})
+
+    # Các cột/biến Excel có dữ liệu (không rỗng) nhưng không được dùng trong các template đã chọn
+    unused_columns = sorted(
+        k for k, v in flat_ctx.items()
+        if k.split(".")[0] not in used_root_vars
+        and k not in used_root_vars
+        and v is not None
+        and str(v).strip() != ""
+    )
+
+    return {
+        "checked_templates": len(request.templates) - len(not_found_templates),
+        "not_found_templates": not_found_templates,
+        "missing_by_template": missing_by_template,
+        "empty_by_template": empty_by_template,
+        "unused_columns": unused_columns,
+        "has_issues": bool(missing_by_template or empty_by_template or not_found_templates),
+    }
 
 
 # ──────────────────────────────────────────────

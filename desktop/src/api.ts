@@ -33,6 +33,21 @@ export interface KisorGenerateRequest {
   templates: string[];
   config_row_range?: string | null;
   dry_run: boolean;
+  preserve_output?: boolean;
+}
+
+export interface KisorPlaceholderIssue {
+  template: string;
+  vars: string[];
+}
+
+export interface KisorPlaceholderReport {
+  checked_templates: number;
+  not_found_templates: string[];
+  missing_by_template: KisorPlaceholderIssue[];
+  empty_by_template: KisorPlaceholderIssue[];
+  unused_columns: string[];
+  has_issues: boolean;
 }
 
 export interface KisorJobCreated {
@@ -77,6 +92,13 @@ export interface KisorJobStatus {
   completed_count: number;
   log_count: number;
   log: KisorLogEvent[];
+  request?: {
+    option?: string;
+    package_id?: string;
+    templates?: string[];
+    config_row_range?: string | null;
+    dry_run?: boolean;
+  };
   result?: KisorJobResult | null;
   error?: string | null;
 }
@@ -106,6 +128,8 @@ export const api = {
     invoke<KisorTemplate[]>("kisor_get_templates", { option }),
   kisorGenerate: (request: KisorGenerateRequest) =>
     invoke<KisorJobCreated>("kisor_generate", { request }),
+  kisorValidatePlaceholders: (request: KisorGenerateRequest) =>
+    invoke<KisorPlaceholderReport>("kisor_validate_placeholders", { request }),
   kisorGetJob: (jobId: string, logOffset = 0) =>
     invoke<KisorJobStatus>("kisor_get_job", { jobId, logOffset }),
   kisorListJobs: (limit = 20) =>
@@ -124,6 +148,7 @@ export const api = {
   kisorDownloadJobZip: (jobId: string, destPath?: string | null) =>
     invoke<string>("kisor_download_job_zip", { jobId, destPath: destPath ?? null }),
   openFolder: (path: string) => invoke<void>("open_folder", { path }),
+  openFile: (path: string) => invoke<void>("open_file", { path }),
 
   getSettings: () => invoke<AppConfig>("get_settings"),
   saveSettings: (config: AppConfig) => invoke<void>("save_settings", { config }),

@@ -27,6 +27,8 @@ pub struct KisorGenerateRequest {
     pub templates: Vec<String>,
     pub config_row_range: Option<String>,
     pub dry_run: bool,
+    #[serde(default)]
+    pub preserve_output: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -139,6 +141,21 @@ pub async fn create_generate_job(
         .send()
         .await
         .map_err(|e| AppError::Other(format!("Lỗi gọi POST /generate: {}", e)))?;
+    handle_response(resp).await
+}
+
+pub async fn validate_placeholders(
+    client: &reqwest::Client,
+    api_url: &str,
+    req: &KisorGenerateRequest,
+) -> Result<serde_json::Value, AppError> {
+    let url = format!("{}/validate-placeholders", base_url(api_url));
+    let resp = client
+        .post(&url)
+        .json(req)
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi gọi POST /validate-placeholders: {}", e)))?;
     handle_response(resp).await
 }
 

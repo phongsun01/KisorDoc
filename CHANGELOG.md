@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.4.0] - 2026-12-03
+
+### Added
+- **Chạy lại chỉ file lỗi (`preserve_output`):** Thêm nút `Chạy lại chỉ file lỗi` trên Desktop UI và hỗ trợ `preserve_output=true` trong `engine.py` / `api.py` để giữ nguyên các file Word đã sinh thành công trước đó.
+- **Quét Placeholder trước khi chạy (`POST /validate-placeholders`):** Thêm nút `Quét Placeholder` trên Desktop UI để kiểm tra trước các biến `{{...}}` thiếu trong Excel/`Tables`, biến có ô Excel trống, và danh sách cột Excel có dữ liệu nhưng chưa được dùng.
+- **Bảng kết quả từng file:** Hiển thị chi tiết từng template trong `result.files` kèm trạng thái thành công/lỗi, nút **Mở file** (`open_file`) và **Thư mục** (`open_folder`).
+
 ## [5.3.1] - 2026-12-03
 
 ### Fixed & Improved

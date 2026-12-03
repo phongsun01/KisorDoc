@@ -168,3 +168,98 @@ def test_put_config_validation_and_rollback(tmp_path, monkeypatch):
     )
     assert r_ok.status_code == 200
     assert r_ok.json()["project_path"] == str(proj_dir)
+
+
+def test_validate_placeholders_endpoint(tmp_path, monkeypatch):
+    from docx import Document
+
+    opt_dir = tmp_path / "2. Templates" / "Opt1"
+    opt_dir.mkdir(parents=True)
+    doc = Document()
+    doc.add_paragraph("Gói thầu: {{TenGoi}} | Trống: {{SoTien}} | Thiếu: {{BienThieu}}")
+    doc.save(str(opt_dir / "T1.docx"))
+
+    cfg = AppConfig(ProjectPath=str(tmp_path))
+    monkeypatch.setattr("kisorlib.config.load_config", lambda: cfg)
+    monkeypatch.setattr("api.load_config", lambda: cfg)
+    monkeypatch.setattr("api._resolve_package_id", lambda opt, lbl: "MS26-01")
+    monkeypatch.setattr(
+        "kisorlib.engine._build_context_for_request",
+        lambda ds, req, c, cb: (
+            {"TenGoi": "Gói A", "SoTien": "", "CotThua": "Giá trị chưa dùng"},
+            {},
+            "ID",
+            "ID",
+        ),
+    )
+
+    class _FakeDS:
+        def __init__(self, _cfg):
+            pass
+
+        def query(self, _sql):
+            return []
+
+    monkeypatch.setattr("kisorlib.dataset.DataSet", _FakeDS)
+
+    resp = client.post(
+        "/validate-placeholders",
+        json={
+            "option": "Opt1",
+            "package_label": "MS26-01",
+            "templates": ["T1"],
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["checked_templates"] == 1
+    assert data["has_issues"] is True
+    assert data["missing_by_template"] == [{"template": "T1", "vars": ["BienThieu"]}]
+    assert data["empty_by_template"] == [{"template": "T1", "vars": ["SoTien"]}]
+    assert "CotThua" in data["unused_columns"]
+
+
+def test_generate_documents_preserve_output_keeps_existing_files(tmp_path, monkeypatch):
+    from kisorlib.engine import generate_documents
+
+    out_dir = tmp_path / "3. Files"
+    opt_dir = tmp_path / "2. Templates" / "Opt1"
+    (tmp_path / "1. Data").mkdir(parents=True)
+    opt_dir.mkdir(parents=True)
+    out_dir.mkdir(parents=True)
+
+    existing_ok = out_dir / "DaXong-MS26-01.docx"
+    existing_ok.write_text("keep-me", encoding="utf-8")
+
+    (opt_dir / "T_retry.docx").write_text("dummy", encoding="utf-8")
+
+    cfg = AppConfig(ProjectPath=str(tmp_path))
+    monkeypatch.setattr("kisorlib.config.load_config", lambda: cfg)
+
+    class _FakeDS:
+        def __init__(self, _cfg):
+            pass
+
+        def query(self, _sql):
+            return []
+
+    monkeypatch.setattr("kisorlib.dataset.DataSet", _FakeDS)
+    monkeypatch.setattr(
+        "kisorlib.engine._build_context_for_request",
+        lambda ds, req, c, cb: ({"ID": "MS26-01"}, {}, "ID", "ID"),
+    )
+    monkeypatch.setattr(
+        "kisorlib.generator.generate_many",
+        lambda **kwargs: [FileResult(template_name="T_retry", success=True, output_path=str(out_dir / "T_retry-MS26-01.docx"))],
+    )
+
+    req = GenerateRequest(
+        option="Opt1",
+        package_id="MS26-01",
+        templates=["T_retry"],
+        preserve_output=True,
+    )
+    res = generate_documents(req)
+    assert res.success is True
+    assert existing_ok.exists()
+    assert existing_ok.read_text(encoding="utf-8") == "keep-me"
