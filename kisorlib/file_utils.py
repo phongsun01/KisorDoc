@@ -8,17 +8,33 @@ from pathlib import Path
 from .config import AppConfig
 
 
+def _should_close_word(config: AppConfig) -> bool:
+    return str(getattr(config, "CloseWord", "false")).strip().lower() in (
+        "true",
+        "1",
+        "yes",
+        "on",
+    )
+
+
 def clear_output_folder(config: AppConfig):
-    """Clear output folder with Word process killing and retry logic"""
+    """Clear output folder, only closing Word if config.CloseWord is enabled."""
     output = config.output_path
-    
-    # Force close Word processes to avoid file locks
-    try:
-        subprocess.run(['taskkill', '/F', '/IM', 'WINWORD.EXE'], 
-                      capture_output=True, timeout=5)
-        time.sleep(1)  # Wait for processes to fully terminate
-    except Exception:
-        pass  # If taskkill fails, continue anyway
+
+    # Chỉ đóng tiến trình Word khi cấu hình CLOSE_WORD=true
+    if _should_close_word(config):
+        process_name = (
+            getattr(config, "TaskManagerProcess", "WINWORD.exe") or "WINWORD.exe"
+        ).strip()
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/IM", process_name],
+                capture_output=True,
+                timeout=5,
+            )
+            time.sleep(1)  # Wait for processes to fully terminate
+        except Exception:
+            pass  # If taskkill fails, continue anyway
     
     if not output.exists():
         output.mkdir(parents=True, exist_ok=True)
