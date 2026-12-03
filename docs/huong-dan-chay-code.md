@@ -80,7 +80,7 @@ Chương trình khởi chạy đồng thời:
 Có thể chạy độc lập từng thành phần:
 ```bash
 python app.py                    # chỉ Gradio UI
-uvicorn api:app --host 0.0.0.0 --port 8000   # chỉ FastAPI API
+uvicorn api:app --host 127.0.0.1 --port 8000   # chỉ FastAPI API
 ```
 
 ---
@@ -208,7 +208,7 @@ python runner.py
 ```
 Hoặc nếu chỉ cần chạy riêng FastAPI (không mở Gradio):
 ```powershell
-uvicorn api:app --host 0.0.0.0 --port 8000
+uvicorn api:app --host 127.0.0.1 --port 8000
 ```
 
 ### Bước 5.3: Cài đặt và chạy Desktop UI (`desktop/`)

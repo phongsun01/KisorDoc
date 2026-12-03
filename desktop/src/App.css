@@ -260,12 +260,34 @@ body, html, #root {
   cursor: pointer;
 }
 
+.template-list-box {
+  height: clamp(340px, calc(100vh - 330px), 740px);
+  overflow-y: auto;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.package-select-box {
+  height: clamp(200px, calc(100vh - 430px), 480px);
+  padding: 6px;
+}
+
 @media (max-width: 960px) {
   .main-content {
     padding: 16px 18px;
   }
   .generate-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .template-list-box {
+    height: 360px;
+  }
+  .package-select-box {
+    height: 220px;
   }
 }
 

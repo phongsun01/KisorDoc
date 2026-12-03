@@ -15,7 +15,7 @@ Endpoints:
     DELETE /jobs/{job_id}         → xóa job khỏi store
 
 Chạy độc lập:
-    uvicorn api:app --host 0.0.0.0 --port 8000 --reload
+    uvicorn api:app --host 127.0.0.1 --port 8000 --reload
 
 Hay qua runner.py:
     python runner.py
@@ -530,13 +530,13 @@ def cancel_job(job_id: str):
 def download_job_files(job_id: str):
     """
     Download tất cả file output của job dưới dạng ZIP.
-    Chỉ available khi job status = done.
+    Hỗ trợ khi job status = done hoặc cancelled (nếu đã sinh được file).
     """
     job = _get_job(job_id)
-    if job.status != JobStatus.DONE:
+    if job.status not in (JobStatus.DONE, JobStatus.CANCELLED):
         raise HTTPException(
             status_code=409,
-            detail=f"Job chưa hoàn thành (status={job.status}). Chỉ download khi status=done."
+            detail=f"Job chưa hoàn thành (status={job.status}). Chỉ download khi status=done hoặc cancelled."
         )
 
     output_paths: List[str] = job.result.get("output_paths", []) if job.result else []
@@ -656,7 +656,8 @@ def update_project_config(body: ProjectConfigPayload, request: Request):
         )
 
     proj_str = body.project_path.strip()
-    if not proj_str or not Path(proj_str).is_dir():
+    proj_path = Path(proj_str)
+    if not proj_str or not proj_path.is_dir():
         raise HTTPException(
             status_code=400,
             detail=f"Thư mục dự án không tồn tại: '{proj_str}'",
@@ -665,6 +666,17 @@ def update_project_config(body: ProjectConfigPayload, request: Request):
     data_folder     = _validate_subfolder_name(body.data_folder, "DATA_FOLDER")
     template_folder = _validate_subfolder_name(body.template_folder, "TEMPLATE_FOLDER")
     file_folder     = _validate_subfolder_name(body.file_folder, "FILE_FOLDER")
+
+    for label, sub in (
+        ("DATA_FOLDER", data_folder),
+        ("TEMPLATE_FOLDER", template_folder),
+        ("FILE_FOLDER", file_folder),
+    ):
+        if not (proj_path / sub).is_dir():
+            raise HTTPException(
+                status_code=400,
+                detail=f"Không tìm thấy thư mục con {label} ('{sub}') trong '{proj_str}'",
+            )
 
     from dotenv import load_dotenv, set_key
 
@@ -676,10 +688,10 @@ def update_project_config(body: ProjectConfigPayload, request: Request):
             _ENV_PATH.write_text("", encoding="utf-8")
 
         env_file = str(_ENV_PATH)
-        set_key(env_file, "PROJECT_PATH", proj_str, quote_mode="never")
-        set_key(env_file, "DATA_FOLDER", data_folder, quote_mode="never")
-        set_key(env_file, "TEMPLATE_FOLDER", template_folder, quote_mode="never")
-        set_key(env_file, "FILE_FOLDER", file_folder, quote_mode="never")
+        set_key(env_file, "PROJECT_PATH", proj_str, quote_mode="auto")
+        set_key(env_file, "DATA_FOLDER", data_folder, quote_mode="auto")
+        set_key(env_file, "TEMPLATE_FOLDER", template_folder, quote_mode="auto")
+        set_key(env_file, "FILE_FOLDER", file_folder, quote_mode="auto")
 
         load_dotenv(dotenv_path=_ENV_PATH, override=True)
         cfg = load_config()
@@ -715,7 +727,7 @@ if __name__ == "__main__":
     import uvicorn
     uvicorn.run(
         "api:app",
-        host="0.0.0.0",
+        host=os.environ.get("API_HOST", "127.0.0.1"),
         port=int(os.environ.get("API_PORT", 8000)),
         reload=False,
     )

@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.3.1] - 2026-12-03
+
+### Fixed & Improved
+- **Bảo mật API mặc định:** `runner.py` và `api.py` mặc định chỉ bind `127.0.0.1` (cấu hình qua `API_HOST` nếu cần mở rộng).
+- **Tải ZIP cho job bị hủy:** `GET /jobs/{job_id}/files` và UI cho phép tải file ZIP với job `cancelled` nếu đã có file đầu ra.
+- **Kiểm tra & ghi `.env` an toàn:** `PUT /config` kiểm tra tồn tại cả 3 thư mục con (`DATA_FOLDER`, `TEMPLATE_FOLDER`, `FILE_FOLDER`) và dùng `quote_mode="auto"` hỗ trợ đường dẫn có khoảng trắng hoặc ký tự `#`.
+- **Giao diện Desktop (`desktop/`):** Co giãn chiều cao danh sách template/gói theo tỉ lệ cửa sổ (`100vh`), đổi nhãn tiến trình thành `Đã xử lý: x / tổng template`, và dùng `onCloseRequested` của Tauri để cảnh báo khi đóng cửa sổ còn thay đổi chưa lưu.
+
 ## [5.3.0] - 2026-12-03
 
 ### Added
@@ -265,7 +273,8 @@
 - ThÃªm **Phase 8** vÃ  má»¥c **CÃ¡c lá»—i cáº§n sá»­a sau** vÃ o tÃ i liá»‡u [CHECKLIST-KisorDoc-AI.md](docs/CHECKLIST-KisorDoc-AI.md).
 
 ### Changed
-- Cáº­p nháº­t hÃ m un_batch trong main.py Ä‘á»ƒ Ä‘á»‹nh dáº¡ng log káº¿t quáº£ xuá»‘ng dÃ²ng (join báº±ng \n) giÃºp hiá»ƒn thá»‹ rÃµ rÃ ng trÃªn giao diá»‡n Gradio Textbox thay vÃ¬ hiá»ƒn thá»‹ dáº¡ng danh sÃ¡ch thÃ´.
+- Cáº­p nháº­t hÃ m 
+un_batch trong main.py Ä‘á»ƒ Ä‘á»‹nh dáº¡ng log káº¿t quáº£ xuá»‘ng dÃ²ng (join báº±ng \n) giÃºp hiá»ƒn thá»‹ rÃµ rÃ ng trÃªn giao diá»‡n Gradio Textbox thay vÃ¬ hiá»ƒn thá»‹ dáº¡ng danh sÃ¡ch thÃ´.
 - Há»£p nháº¥t tÃ i liá»‡u PRD báº±ng cÃ¡ch gá»™p file PRD-Enhancements.md vÃ o PRD-WordBatchProcessor.md vÃ  xÃ³a file PRD-Enhancements.md cÅ©.
 
 ### Fixed

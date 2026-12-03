@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   FileText,
   ListOrdered,
@@ -151,17 +152,42 @@ function App() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   };
 
-  // Warn only when closing app with unsaved settings
+  const hasUnsavedRef = useRef<boolean>(false);
+  hasUnsavedRef.current = hasUnsavedDesktopChanges || hasUnsavedProjectChanges;
+
+  // Warn when closing app (Tauri native window close + browser beforeunload)
   useEffect(() => {
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
-      if (hasUnsavedDesktopChanges || hasUnsavedProjectChanges) {
+      if (hasUnsavedRef.current) {
         e.preventDefault();
         e.returnValue = "";
       }
     };
     window.addEventListener("beforeunload", onBeforeUnload);
-    return () => window.removeEventListener("beforeunload", onBeforeUnload);
-  }, [hasUnsavedDesktopChanges, hasUnsavedProjectChanges]);
+
+    let unlistenPromise: Promise<() => void> | null = null;
+    try {
+      unlistenPromise = getCurrentWindow().onCloseRequested((event) => {
+        if (
+          hasUnsavedRef.current &&
+          !window.confirm(
+            "Bạn có thay đổi chưa lưu trong Cài đặt. Vẫn đóng ứng dụng?"
+          )
+        ) {
+          event.preventDefault();
+        }
+      });
+    } catch {
+      // Ignore if running outside Tauri webview
+    }
+
+    return () => {
+      window.removeEventListener("beforeunload", onBeforeUnload);
+      if (unlistenPromise) {
+        unlistenPromise.then((fn) => fn()).catch(() => {});
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const init = async () => {
@@ -672,11 +698,10 @@ function App() {
                   <div className="form-group" style={{ marginTop: "10px" }}>
                     <label>Chọn Dữ liệu</label>
                     <select
-                      className="text-input"
+                      className="text-input package-select-box"
                       size={8}
                       value={selectedPackage}
                       onChange={(e) => setSelectedPackage(e.target.value)}
-                      style={{ height: "200px", padding: "6px" }}
                     >
                       {filteredPackages.map((pkg, idx) => (
                         <option key={`${pkg.id}_${idx}`} value={pkg.label}>
@@ -741,18 +766,7 @@ function App() {
                     style={{ marginBottom: "12px" }}
                   />
 
-                  <div
-                    style={{
-                      maxHeight: "280px",
-                      overflowY: "auto",
-                      border: "1px solid var(--border-color)",
-                      borderRadius: "8px",
-                      padding: "8px",
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: "6px",
-                    }}
-                  >
+                  <div className="template-list-box">
                     {loadingMeta ? (
                       <div style={{ padding: "16px", color: "var(--text-muted)" }}>
                         Đang tải danh sách template...
@@ -869,14 +883,16 @@ function App() {
                           {cancellingJob ? "Đang hủy..." : "Hủy job"}
                         </button>
                       )}
-                      {activeJob.status === "done" && (
-                        <button
-                          className="primary-btn sm-btn"
-                          onClick={() => handleDownloadZip(activeJob.job_id)}
-                        >
-                          <Download size={14} /> Tải ZIP Output
-                        </button>
-                      )}
+                      {(activeJob.status === "done" ||
+                        activeJob.status === "cancelled") &&
+                        (activeJob.result?.output_paths?.length ?? 0) > 0 && (
+                          <button
+                            className="primary-btn sm-btn"
+                            onClick={() => handleDownloadZip(activeJob.job_id)}
+                          >
+                            <Download size={14} /> Tải ZIP Output
+                          </button>
+                        )}
                       {activeJob.result?.output_paths?.[0] && (
                         <button
                           className="secondary-btn sm-btn"
@@ -892,7 +908,7 @@ function App() {
                     <div className="progress-wrap">
                       <div className="progress-header">
                         <span>
-                          Tiến độ: {completedCount} / {totalCount} template
+                          Đã xử lý: {completedCount} / {totalCount} template
                         </span>
                         <span>{progressPct}%</span>
                       </div>
@@ -985,7 +1001,8 @@ function App() {
                           >
                             Xem log
                           </button>
-                          {job.status === "done" && (
+                          {(job.status === "done" ||
+                            job.status === "cancelled") && (
                             <button
                               className="secondary-btn sm-btn"
                               onClick={() => handleDownloadZip(job.job_id)}

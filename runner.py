@@ -37,7 +37,7 @@ def start_fastapi(port: int):
     import uvicorn
     uvicorn.run(
         "api:app",
-        host="0.0.0.0",
+        host=os.environ.get("API_HOST", "127.0.0.1"),
         port=port,
         log_level="warning",
         access_log=False,
