@@ -1,11 +1,7 @@
 pub mod commands;
-pub mod db;
 pub mod errors;
-pub mod executors;
 pub mod kisordoc;
 pub mod models;
-pub mod paths;
-pub mod secret_store;
 pub mod state;
 
 use commands::*;
@@ -38,16 +34,13 @@ pub fn run() {
                 .app_local_data_dir()
                 .unwrap_or_else(|_| temp_dir.join("KisorDocStudio"));
             let _ = std::fs::create_dir_all(&app_data_dir);
-            let db_path = app_data_dir.join("kisordoc_studio.db");
-            let db_path_str = db_path.to_string_lossy().to_string();
-            tracing::info!("Persistent Database path: {}", db_path_str);
+            let config_path = app_data_dir.join("settings.json");
 
-            let app_state = AppState::new(&db_path_str, app.handle().clone());
+            let app_state = AppState::new(config_path);
             app.manage(app_state);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            // KisorDoc API
             kisor_health,
             kisor_get_options,
             kisor_get_packages,
@@ -58,22 +51,8 @@ pub fn run() {
             kisor_delete_job,
             kisor_download_job_zip,
             open_folder,
-            // Settings
             get_settings,
             save_settings,
-            // Muse Session & Account & Proxy (giữ nguyên từ xitrum-AI-studio)
-            check_muse_session,
-            check_muse_session_by_cookie,
-            list_provider_descriptors,
-            list_accounts,
-            save_account,
-            delete_account,
-            check_account_session,
-            add_proxies,
-            list_proxies,
-            test_proxy,
-            delete_proxy,
-            delete_dead_proxies,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -1,29 +1,48 @@
-use crate::db::Database;
-use crate::executors::muse_runner::MuseRunner;
-use std::sync::Arc;
-use tokio::sync::Mutex;
+use crate::errors::AppError;
+use crate::models::AppConfig;
+use std::path::PathBuf;
+use std::sync::Mutex;
 
 pub struct AppState {
-    pub db: Arc<Database>,
-    pub muse_runner: Arc<Mutex<MuseRunner>>,
+    pub config_path: PathBuf,
+    pub config: Mutex<AppConfig>,
     pub http_client: reqwest::Client,
-    pub app_handle: tauri::AppHandle,
 }
 
 impl AppState {
-    pub fn new(db_path: &str, app_handle: tauri::AppHandle) -> Self {
-        let db = Arc::new(Database::new(db_path).expect("Failed to initialize SQLite database"));
-        let muse_runner = Arc::new(Mutex::new(MuseRunner::with_app_handle(app_handle.clone())));
+    pub fn new(config_path: PathBuf) -> Self {
+        let initial_config = if config_path.is_file() {
+            std::fs::read_to_string(&config_path)
+                .ok()
+                .and_then(|s| serde_json::from_str::<AppConfig>(&s).ok())
+                .unwrap_or_default()
+        } else {
+            AppConfig::default()
+        };
+
         let http_client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(30))
             .build()
             .expect("Failed to create HTTP client");
 
         Self {
-            db,
-            muse_runner,
+            config_path,
+            config: Mutex::new(initial_config),
             http_client,
-            app_handle,
         }
+    }
+
+    pub fn get_config(&self) -> AppConfig {
+        self.config.lock().expect("Config mutex poisoned").clone()
+    }
+
+    pub fn save_config(&self, new_cfg: &AppConfig) -> Result<(), AppError> {
+        if let Some(parent) = self.config_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let json = serde_json::to_string_pretty(new_cfg)?;
+        std::fs::write(&self.config_path, json)?;
+        *self.config.lock().expect("Config mutex poisoned") = new_cfg.clone();
+        Ok(())
     }
 }

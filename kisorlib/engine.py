@@ -322,13 +322,27 @@ def generate_documents(
 # 5. Utilities
 # ──────────────────────────────────────────────
 
+def _is_valid_template_file(path: Path) -> bool:
+    name_lower = path.name.lower()
+    if path.name.startswith("~$"):
+        return False
+    if ".bak" in name_lower or name_lower.endswith(".tmp.docx"):
+        return False
+    if any(part.lower() == "bak" for part in path.parts):
+        return False
+    return True
+
+
 def list_templates(option: Optional[str] = None) -> List[str]:
     from .config import load_config
     cfg    = load_config()
     search = (cfg.template_path / option) if option else cfg.template_path
     if not search.exists():
         return []
-    return sorted(p.stem for p in search.rglob("*.docx"))
+    return sorted(
+        p.stem for p in search.rglob("*.docx")
+        if _is_valid_template_file(p)
+    )
 
 
 def list_packages(option_key: str = "") -> List[str]:

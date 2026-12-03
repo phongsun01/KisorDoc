@@ -1,70 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
 
 export interface AppConfig {
   kisor_api_url: string;
   output_dir: string;
-  chrome_path?: string | null;
-  chrome_profile_dir: string;
-  active_proxy_id?: number | null;
 }
 
-export interface ProxyItem {
-  id: number;
-  name?: string | null;
-  raw_masked: string;
-  scheme: string;
-  host: string;
-  port: number;
-  username?: string | null;
-  status: "unknown" | "ok" | "dead" | "checking" | string;
-  ip?: string | null;
-  latency_ms: number | null;
-  checked_at?: number | null;
-}
-
-export interface AccountItem {
-  id: string;
-  provider: string;
-  name: string;
-  profile_path?: string | null;
-  proxy_id?: number | null;
-  readiness: string;
-  cooldown_until?: number | null;
-  max_concurrency: number;
-  last_checked_at?: number | null;
-  created_at: number;
-}
-
-export interface ModelCapability {
-  id: string;
-  model_id?: string;
-  name: string;
-  supported_operations: string[];
-  supported_ratios: string[];
-  supported_durations_sec: number[];
-  max_input_images: number;
-  native_audio: boolean;
-  supports_resume: boolean;
-  supports_cancel: boolean;
-  verified: boolean;
-}
-
-export interface ProviderDescriptor {
-  id: string;
-  name: string;
-  connection_modes: string[];
-  models: ModelCapability[];
-  default_model: string;
-}
-
-export interface CookieSessionResult {
-  ok: boolean;
-  message: string;
-  checked_at: number;
-}
-
-// KisorDoc types
 export interface KisorOption {
   key: string;
   label: string;
@@ -137,7 +77,6 @@ export interface KisorJobSummary {
 }
 
 export const api = {
-  // KisorDoc API
   kisorHealth: () =>
     invoke<{ status: string; version: string; time: string }>("kisor_health"),
   kisorGetOptions: () => invoke<KisorOption[]>("kisor_get_options"),
@@ -157,49 +96,6 @@ export const api = {
     invoke<string>("kisor_download_job_zip", { jobId, destPath: destPath ?? null }),
   openFolder: (path: string) => invoke<void>("open_folder", { path }),
 
-  // Settings
   getSettings: () => invoke<AppConfig>("get_settings"),
   saveSettings: (config: AppConfig) => invoke<void>("save_settings", { config }),
-
-  // Muse Session & Account Management (giữ nguyên từ xitrum-AI-studio)
-  checkMuseSession: () =>
-    invoke<{ ok: boolean; message: string }>("check_muse_session"),
-  checkMuseSessionByCookie: (params: {
-    hatchSess: string;
-    hatchNativeAuthDevice: string;
-    hatchGw?: string;
-    hatchVml?: string;
-  }) => invoke<CookieSessionResult>("check_muse_session_by_cookie", params),
-
-  listProviderDescriptors: () =>
-    invoke<ProviderDescriptor[]>("list_provider_descriptors"),
-  listAccounts: (provider?: string) =>
-    invoke<AccountItem[]>("list_accounts", { provider: provider ?? null }),
-  saveAccount: (account: AccountItem) =>
-    invoke<void>("save_account", { account }),
-  deleteAccount: (id: string) => invoke<void>("delete_account", { id }),
-  checkAccountSession: (id: string) =>
-    invoke<{
-      ok: boolean;
-      message: string;
-      account_id: string;
-      readiness: string;
-      checked_at: number;
-    }>("check_account_session", { id }),
-
-  // Proxies
-  addProxies: (text: string) =>
-    invoke<{ added: number; invalid: number }>("add_proxies", { text }),
-  listProxies: () => invoke<ProxyItem[]>("list_proxies"),
-  testProxy: (proxyId: number) =>
-    invoke<{ ok: boolean; ip?: string; latency_ms?: number; error?: string }>(
-      "test_proxy",
-      { proxyId }
-    ),
-  deleteProxy: (proxyId: number) => invoke<void>("delete_proxy", { proxyId }),
-  deleteDeadProxies: () => invoke<number>("delete_dead_proxies"),
-  pickDirectory: async () => {
-    const selected = await openDialog({ directory: true, multiple: false });
-    return typeof selected === "string" ? selected : null;
-  },
 };

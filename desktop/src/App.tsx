@@ -3,15 +3,10 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
   FileText,
   ListOrdered,
-  Users,
-  Globe,
   Settings,
   PanelLeftClose,
   PanelLeft,
   RotateCw,
-  CheckCircle,
-  XCircle,
-  Clock,
   FolderOpen,
   Play,
   Search,
@@ -20,44 +15,31 @@ import {
   CheckSquare,
   Square,
   Sparkles,
-  KeyRound,
-  Monitor,
-  Eye,
-  EyeOff,
 } from "lucide-react";
 import {
   api,
   AppConfig,
-  ProxyItem,
   KisorOption,
   KisorPackage,
   KisorJobStatus,
   KisorJobSummary,
   KisorLogEvent,
 } from "./api";
-import { AccountManager } from "./components/AccountManager";
-import { ProxyManager } from "./components/ProxyManager";
 import { ToastContainer, ToastItem } from "./components/Toast";
 import "./App.css";
 
-type TabId = "generate" | "jobs" | "accounts" | "proxies" | "settings";
+type TabId = "generate" | "jobs" | "settings";
 
 function App() {
   const [activeTab, setActiveTab] = useState<TabId>("generate");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
-  // Config & Proxies (shared with Muse AccountManager / ProxyManager)
   const [config, setConfig] = useState<AppConfig>({
     kisor_api_url: "http://127.0.0.1:8000",
     output_dir: "",
-    chrome_path: null,
-    chrome_profile_dir: "",
-    active_proxy_id: null,
   });
-  const [proxies, setProxies] = useState<ProxyItem[]>([]);
 
-  // KisorDoc API connection state
   const [apiStatus, setApiStatus] = useState<{
     ok: boolean;
     version?: string;
@@ -65,7 +47,6 @@ function App() {
   } | null>(null);
   const [checkingApi, setCheckingApi] = useState(false);
 
-  // KisorDoc Generate states
   const [options, setOptions] = useState<KisorOption[]>([]);
   const [selectedOption, setSelectedOption] = useState<string>("");
   const [packages, setPackages] = useState<KisorPackage[]>([]);
@@ -77,29 +58,12 @@ function App() {
   const [configRowRange, setConfigRowRange] = useState("");
   const [loadingMeta, setLoadingMeta] = useState(false);
 
-  // Job & Log states
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [activeJob, setActiveJob] = useState<KisorJobStatus | null>(null);
   const [jobLogs, setJobLogs] = useState<KisorLogEvent[]>([]);
   const [jobsHistory, setJobsHistory] = useState<KisorJobSummary[]>([]);
   const [submittingJob, setSubmittingJob] = useState(false);
   const logOffsetRef = useRef<number>(0);
-
-  // Muse Session Check states (kept intact from xitrum-AI-studio)
-  const [museSessionTab, setMuseSessionTab] = useState<"browser" | "cookie">("browser");
-  const [sessionChecking, setSessionChecking] = useState(false);
-  const [sessionStatus, setSessionStatus] = useState<{ ok: boolean; message: string } | null>(null);
-  const [cookieHatchSess, setCookieHatchSess] = useState("");
-  const [cookieHatchNative, setCookieHatchNative] = useState("");
-  const [cookieHatchGw, setCookieHatchGw] = useState("");
-  const [cookieHatchVml, setCookieHatchVml] = useState("");
-  const [showCookies, setShowCookies] = useState(false);
-  const [cookieChecking, setCookieChecking] = useState(false);
-  const [cookieStatus, setCookieStatus] = useState<{
-    ok: boolean;
-    message: string;
-    checked_at?: number;
-  } | null>(null);
 
   const addToast = (type: ToastItem["type"], message: string) => {
     const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -113,16 +77,11 @@ function App() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   };
 
-  // Load initial settings, proxies, and check KisorDoc API
   useEffect(() => {
     const init = async () => {
       try {
-        const [cfg, pxList] = await Promise.all([
-          api.getSettings(),
-          api.listProxies(),
-        ]);
+        const cfg = await api.getSettings();
         setConfig(cfg);
-        setProxies(pxList);
       } catch (e) {
         console.error("Init settings error:", e);
       }
@@ -150,7 +109,6 @@ function App() {
     }
   };
 
-  // Load packages & templates when selectedOption changes
   useEffect(() => {
     if (!selectedOption) return;
     const loadOptionData = async () => {
@@ -162,7 +120,11 @@ function App() {
         ]);
         setPackages(pkgs);
         setSelectedPackage(pkgs.length > 0 ? pkgs[0].label : "");
-        setTemplates(tpls);
+        setTemplates(
+          tpls.filter(
+            (t) => !t.toLowerCase().includes(".bak") && !t.startsWith("~$")
+          )
+        );
         setSelectedTemplates([]);
       } catch (e: any) {
         addToast("error", `Lỗi tải dữ liệu cho ${selectedOption}: ${e}`);
@@ -173,7 +135,6 @@ function App() {
     loadOptionData();
   }, [selectedOption]);
 
-  // Poll active job logs incrementally
   useEffect(() => {
     if (!activeJobId) return;
     let cancelled = false;
@@ -291,41 +252,6 @@ function App() {
     }
   };
 
-  // Muse Session handlers
-  const handleCheckMuseBrowser = async () => {
-    setSessionChecking(true);
-    setSessionStatus(null);
-    try {
-      const res = await api.checkMuseSession();
-      setSessionStatus(res);
-      addToast(res.ok ? "success" : "warn", res.message);
-    } catch (e: any) {
-      setSessionStatus({ ok: false, message: String(e) });
-      addToast("error", `Lỗi kiểm tra Muse: ${e}`);
-    } finally {
-      setSessionChecking(false);
-    }
-  };
-
-  const handleCheckMuseCookie = async () => {
-    setCookieChecking(true);
-    setCookieStatus(null);
-    try {
-      const res = await api.checkMuseSessionByCookie({
-        hatchSess: cookieHatchSess,
-        hatchNativeAuthDevice: cookieHatchNative,
-        hatchGw: cookieHatchGw || undefined,
-        hatchVml: cookieHatchVml || undefined,
-      });
-      setCookieStatus(res);
-      addToast(res.ok ? "success" : "warn", res.message);
-    } catch (e: any) {
-      addToast("error", `Lỗi kiểm tra cookie Muse: ${e}`);
-    } finally {
-      setCookieChecking(false);
-    }
-  };
-
   const handleSaveSettings = async () => {
     try {
       await api.saveSettings(config);
@@ -336,11 +262,11 @@ function App() {
     }
   };
 
-  const handlePickDirectory = async (field: "output_dir" | "chrome_profile_dir") => {
+  const handlePickOutputDirectory = async () => {
     try {
       const selected = await openDialog({ directory: true, multiple: false });
       if (typeof selected === "string" && selected) {
-        setConfig((prev) => ({ ...prev, [field]: selected }));
+        setConfig((prev) => ({ ...prev, output_dir: selected }));
       }
     } catch (e: any) {
       addToast("error", `Lỗi chọn thư mục: ${e}`);
@@ -358,7 +284,6 @@ function App() {
     <div className="app-container">
       <ToastContainer toasts={toasts} onDismiss={removeToast} />
 
-      {/* Sidebar */}
       <aside className={`sidebar ${sidebarCollapsed ? "collapsed" : ""}`}>
         <div className="logo-box">
           <div className="logo-icon">
@@ -397,22 +322,6 @@ function App() {
             {!sidebarCollapsed && <span>Log & Kết quả</span>}
           </button>
           <button
-            className={`nav-item ${activeTab === "accounts" ? "active" : ""}`}
-            onClick={() => setActiveTab("accounts")}
-            title="Tài khoản Muse"
-          >
-            <Users size={19} />
-            {!sidebarCollapsed && <span>Tài khoản Muse</span>}
-          </button>
-          <button
-            className={`nav-item ${activeTab === "proxies" ? "active" : ""}`}
-            onClick={() => setActiveTab("proxies")}
-            title="Quản lý Proxy"
-          >
-            <Globe size={19} />
-            {!sidebarCollapsed && <span>Proxy</span>}
-          </button>
-          <button
             className={`nav-item ${activeTab === "settings" ? "active" : ""}`}
             onClick={() => setActiveTab("settings")}
             title="Cài đặt"
@@ -444,28 +353,21 @@ function App() {
         )}
       </aside>
 
-      {/* Main Content */}
       <main className="main-content">
         <header className="top-header">
           <div>
             <h1>
               {activeTab === "generate" && "Sinh Văn Bản Tự Động (KisorDoc)"}
               {activeTab === "jobs" && "Log & Kết Quả Xử Lý"}
-              {activeTab === "accounts" && "Quản Lý Tài Khoản & Phiên Muse.ai"}
-              {activeTab === "proxies" && "Quản Lý Proxy"}
               {activeTab === "settings" && "Cấu Hình Hệ Thống"}
             </h1>
             <p className="subtitle">
               {activeTab === "generate" &&
-                "Chọn quy trình, gói dữ liệu và template Word để trộn dữ liệu hàng loạt"}
+                "Chọn quy trình, gói dữ liệu (hiển thị theo cột Show) và template Word"}
               {activeTab === "jobs" &&
                 "Theo dõi tiến trình, xem log chi tiết và mở thư mục file đầu ra"}
-              {activeTab === "accounts" &&
-                "Kết nối tài khoản Muse.ai, kiểm tra phiên trình duyệt hoặc cookie"}
-              {activeTab === "proxies" &&
-                "Cấu hình danh sách proxy cho trình duyệt kiểm tra phiên Muse"}
               {activeTab === "settings" &&
-                "Thiết lập địa chỉ KisorDoc FastAPI, thư mục output và Chrome profile"}
+                "Thiết lập địa chỉ KisorDoc FastAPI và thư mục lưu ZIP tải về"}
             </p>
           </div>
           <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
@@ -481,7 +383,6 @@ function App() {
         </header>
 
         <div className="content-scroll">
-          {/* TAB 1: GENERATE */}
           {activeTab === "generate" && (
             <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
               {apiStatus && !apiStatus.ok && (
@@ -502,15 +403,7 @@ function App() {
                 </div>
               )}
 
-              <div
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "1fr 1.2fr",
-                  gap: "18px",
-                  alignItems: "start",
-                }}
-              >
-                {/* Left Column: Option + Package */}
+              <div className="generate-grid">
                 <div className="panel-card">
                   <h3 style={{ marginBottom: "14px" }}>1. Chọn Quy Trình & Dữ Liệu</h3>
 
@@ -550,8 +443,8 @@ function App() {
                       onChange={(e) => setSelectedPackage(e.target.value)}
                       style={{ height: "200px", padding: "6px" }}
                     >
-                      {filteredPackages.map((pkg) => (
-                        <option key={pkg.id} value={pkg.label}>
+                      {filteredPackages.map((pkg, idx) => (
+                        <option key={`${pkg.id}_${idx}`} value={pkg.label}>
                           {pkg.label}
                         </option>
                       ))}
@@ -570,7 +463,6 @@ function App() {
                   </div>
                 </div>
 
-                {/* Right Column: Templates & Run */}
                 <div className="panel-card">
                   <div
                     style={{
@@ -689,7 +581,6 @@ function App() {
             </div>
           )}
 
-          {/* TAB 2: JOBS & LOGS */}
           {activeTab === "jobs" && (
             <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
               {activeJob && (
@@ -835,158 +726,9 @@ function App() {
             </div>
           )}
 
-          {/* TAB 3: ACCOUNTS (MUSE - GIỮ NGUYÊN TỪ XITRUM-AI-STUDIO) */}
-          {activeTab === "accounts" && (
-            <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
-              {/* Muse Session Check Card */}
-              <div className="panel-card">
-                <h3 style={{ marginBottom: "12px" }}>Kiểm Tra Phiên Đăng Nhập Muse.ai</h3>
-                <div style={{ display: "flex", gap: "8px", marginBottom: "14px" }}>
-                  <button
-                    className={museSessionTab === "browser" ? "primary-btn sm-btn" : "secondary-btn sm-btn"}
-                    onClick={() => setMuseSessionTab("browser")}
-                  >
-                    <Monitor size={14} /> Trình duyệt (Chrome Profile)
-                  </button>
-                  <button
-                    className={museSessionTab === "cookie" ? "primary-btn sm-btn" : "secondary-btn sm-btn"}
-                    onClick={() => setMuseSessionTab("cookie")}
-                  >
-                    <KeyRound size={14} /> Kiểm tra qua Cookie
-                  </button>
-                </div>
-
-                {museSessionTab === "browser" ? (
-                  <div>
-                    <p style={{ fontSize: "13px", color: "var(--text-muted)", marginBottom: "12px" }}>
-                      Mở sidecar Node.js để kiểm tra phiên Muse.ai trên Chrome Profile cấu hình trong Cài đặt.
-                    </p>
-                    <button
-                      className="primary-btn"
-                      onClick={handleCheckMuseBrowser}
-                      disabled={sessionChecking}
-                    >
-                      <RotateCw size={15} className={sessionChecking ? "spin" : ""} />
-                      {sessionChecking ? "Đang kiểm tra..." : "Kiểm tra phiên Muse (Browser)"}
-                    </button>
-                    {sessionStatus && (
-                      <div
-                        style={{
-                          marginTop: "12px",
-                          padding: "10px 12px",
-                          borderRadius: "8px",
-                          backgroundColor: sessionStatus.ok ? "#f0fdf4" : "#fef2f2",
-                          color: sessionStatus.ok ? "#166534" : "#991b1b",
-                          display: "flex",
-                          alignItems: "center",
-                          gap: "8px",
-                          fontSize: "13.5px",
-                        }}
-                      >
-                        {sessionStatus.ok ? <CheckCircle size={16} /> : <XCircle size={16} />}
-                        <span>{sessionStatus.message}</span>
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
-                      <div className="form-group">
-                        <label>hatch_sess *</label>
-                        <input
-                          type={showCookies ? "text" : "password"}
-                          className="text-input"
-                          value={cookieHatchSess}
-                          onChange={(e) => setCookieHatchSess(e.target.value)}
-                          placeholder="Giá trị cookie hatch_sess"
-                        />
-                      </div>
-                      <div className="form-group">
-                        <label>hatch_native_auth_device *</label>
-                        <input
-                          type={showCookies ? "text" : "password"}
-                          className="text-input"
-                          value={cookieHatchNative}
-                          onChange={(e) => setCookieHatchNative(e.target.value)}
-                          placeholder="Giá trị cookie hatch_native_auth_device"
-                        />
-                      </div>
-                      <div className="form-group">
-                        <label>hatch_gw (tùy chọn)</label>
-                        <input
-                          type={showCookies ? "text" : "password"}
-                          className="text-input"
-                          value={cookieHatchGw}
-                          onChange={(e) => setCookieHatchGw(e.target.value)}
-                        />
-                      </div>
-                      <div className="form-group">
-                        <label>hatch_vml (tùy chọn)</label>
-                        <input
-                          type={showCookies ? "text" : "password"}
-                          className="text-input"
-                          value={cookieHatchVml}
-                          onChange={(e) => setCookieHatchVml(e.target.value)}
-                        />
-                      </div>
-                    </div>
-
-                    <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
-                      <button
-                        className="primary-btn"
-                        onClick={handleCheckMuseCookie}
-                        disabled={cookieChecking}
-                      >
-                        <Clock size={15} />
-                        {cookieChecking ? "Đang kiểm tra Cookie..." : "Kiểm tra Cookie Muse"}
-                      </button>
-                      <button
-                        className="secondary-btn sm-btn"
-                        onClick={() => setShowCookies(!showCookies)}
-                      >
-                        {showCookies ? <EyeOff size={14} /> : <Eye size={14} />}
-                        {showCookies ? "Ẩn" : "Hiện"}
-                      </button>
-                    </div>
-
-                    {cookieStatus && (
-                      <div
-                        style={{
-                          padding: "10px 12px",
-                          borderRadius: "8px",
-                          backgroundColor: cookieStatus.ok ? "#f0fdf4" : "#fef2f2",
-                          color: cookieStatus.ok ? "#166534" : "#991b1b",
-                          display: "flex",
-                          alignItems: "center",
-                          gap: "8px",
-                          fontSize: "13.5px",
-                        }}
-                      >
-                        {cookieStatus.ok ? <CheckCircle size={16} /> : <XCircle size={16} />}
-                        <span>{cookieStatus.message}</span>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              <AccountManager onAddToast={addToast} proxies={proxies} />
-            </div>
-          )}
-
-          {/* TAB 4: PROXIES */}
-          {activeTab === "proxies" && (
-            <ProxyManager
-              onAddToast={addToast}
-              config={config}
-              onUpdateConfig={setConfig}
-            />
-          )}
-
-          {/* TAB 5: SETTINGS */}
           {activeTab === "settings" && (
             <div className="panel-card" style={{ maxWidth: "760px" }}>
-              <h3 style={{ marginBottom: "16px" }}>Cấu Hình KisorDoc & Muse</h3>
+              <h3 style={{ marginBottom: "16px" }}>Cấu Hình KisorDoc</h3>
 
               <div className="form-group">
                 <label>KisorDoc FastAPI URL</label>
@@ -1014,47 +756,11 @@ function App() {
                   />
                   <button
                     className="secondary-btn"
-                    onClick={() => handlePickDirectory("output_dir")}
+                    onClick={handlePickOutputDirectory}
                   >
                     <FolderOpen size={15} /> Chọn
                   </button>
                 </div>
-              </div>
-
-              <div className="form-group" style={{ marginTop: "14px" }}>
-                <label>Thư mục Chrome Profile (cho Muse.ai)</label>
-                <div style={{ display: "flex", gap: "8px" }}>
-                  <input
-                    type="text"
-                    className="text-input"
-                    value={config.chrome_profile_dir}
-                    onChange={(e) =>
-                      setConfig((prev) => ({ ...prev, chrome_profile_dir: e.target.value }))
-                    }
-                  />
-                  <button
-                    className="secondary-btn"
-                    onClick={() => handlePickDirectory("chrome_profile_dir")}
-                  >
-                    <FolderOpen size={15} /> Chọn
-                  </button>
-                </div>
-              </div>
-
-              <div className="form-group" style={{ marginTop: "14px" }}>
-                <label>Đường dẫn Chrome / Edge tùy chỉnh (để trống = tự động)</label>
-                <input
-                  type="text"
-                  className="text-input"
-                  value={config.chrome_path || ""}
-                  onChange={(e) =>
-                    setConfig((prev) => ({
-                      ...prev,
-                      chrome_path: e.target.value.trim() || null,
-                    }))
-                  }
-                  placeholder="C:\Program Files\Google\Chrome\Application\chrome.exe"
-                />
               </div>
 
               <div style={{ marginTop: "20px" }}>

@@ -1,17 +1,19 @@
 # PRD – Word Batch Processor (KisorDoc-AI)
-**Phiên bản:** 5.2.2  
-**Ngày:** 2026-08-12  
-**Trạng thái:** Production Ready (ver5.2.2)
+**Phiên bản:** 5.2.2+  
+**Ngày:** 2026-12-03  
+**Trạng thái:** Production Ready (ver5.2.2 + Desktop Rust UI)
 
 
 ---
 
 ## 1. Tổng quan
 
-Tool Python thay thế UiPath xử lý hàng loạt file Word (`*-Template.docx`) với 2 tính năng chính:
+Tool Python + Desktop Rust (Tauri v2) thay thế UiPath xử lý hàng loạt file Word (`*-Template.docx` / Jinja2 `.docx`) với các tính năng chính:
 
-1. **Mail Merge** – Replace placeholder `<<TenBien>>` (hoặc `<<TenBien.Modifier>>`) trong Word bằng dữ liệu từ DataSet (quét từ tất cả file Excel trong thư mục Data, trừ sheet bắt đầu bằng `S.`). Hỗ trợ modifier: `.Date`, `.Date.Long`, `.Upper`, `.Number`.
-2. **Copy bảng Excel → Word** – Copy vùng range từ Excel vào đúng vị trí placeholder trong Word dưới dạng **bảng Word thật** (có thể edit trực tiếp trong Word như bảng thông thường, không phải OLE object hay ảnh), giữ tối đa định dạng gốc: merged cell, border, font, màu nền, chiều rộng cột, chiều cao hàng. Hỗ trợ ẩn cột linh hoạt theo từng loại tài liệu.
+1. **Mail Merge (Jinja2)** – Trộn dữ liệu từ DataSet (quét từ tất cả file Excel trong thư mục Data, trừ sheet bắt đầu bằng `S.`) vào Word theo cú pháp `{{ TenBien }}` (hỗ trợ cả công cụ migrate từ `<<TenBien>>`). Hỗ trợ các bộ lọc định dạng: `|date`, `|date_long`, `|number`, `|upper`, `|num2text`, tính toán ngày tháng...
+2. **Copy bảng Excel → Word** – Copy vùng range từ Excel (hoặc từ file Excel động theo cột `File`) vào đúng vị trí placeholder trong Word dưới dạng **bảng Word thật**, giữ tối đa định dạng gốc: merged cell, border, font, màu nền, chiều rộng cột, chiều cao hàng; tự động ẩn cột phụ/nháp.
+3. **Liên kết bảng thông minh (Join Sheets) & Repeat Mode** – Hỗ trợ join nhiều bảng qua cú pháp rút gọn (`@`, `WHERE`) hoặc SQL trực tiếp; hỗ trợ chạy lặp hàng loạt theo nhóm thành viên.
+4. **Đa giao diện & API** – Khởi chạy song song **Gradio Web UI** (`app.py`, port `7864`) và **FastAPI REST API** (`api.py`, port `8000`) qua `runner.py`, cùng ứng dụng **Desktop Rust (Tauri v2 + React/TS)** tại `desktop/` (kết nối FastAPI và giữ nguyên phần quản lý tài khoản/phiên/proxy **Muse.ai**).
 
 **Nguyên tắc tối ưu cốt lõi:** Scan placeholder trong Word trước → chỉ truy vấn đúng dữ liệu cần thiết (không load thừa).
 
@@ -1134,6 +1136,14 @@ F5 (Version pin)    ← Nice-to-have, làm cuối
 *   **Mở thư mục dạng Single Instance**: Cải tiến cơ chế mở thư mục output và log sang dạng Single Instance qua PowerShell COM Object (`Shell.Application`), tự động khôi phục và đưa cửa sổ Explorer hiện tại lên foreground thay vì mở thêm nhiều cửa sổ mới. Sửa lỗi đường dẫn chứa khoảng trắng mở nhầm thư mục *Documents* bằng lệnh `Invoke-Item`.
 *   **Tự động ẩn cột phụ khi copy bảng**: Tích hợp thuật toán tự động lọc bỏ các cột nháp, cột phụ (bắt đầu bằng ký tự `_`, khớp với các từ khóa `phụ`/`helper`/`temp`/`nháp`/`draft` hoặc chứa nhãn dạng `[phụ]`/`(phụ)`...) khi trích xuất copy bảng từ Excel sang Word.
 *   **Đăng ký bộ lọc Jinja2 tương thích**: Đăng ký và map đầy đủ các custom filters (`filter_upper` / `upper`, `filter_num2text` / `num2text`) trong `merger.py` để tránh lỗi `UndefinedError` trên template.
+
+### 15.3 Cập nhật 2026-12-03: Giao diện Desktop Rust (Tauri v2) & Sửa lỗi đóng Word
+*   **Ứng dụng Desktop Rust (`desktop/`):** Xây dựng bổ sung giao diện desktop bằng **Tauri v2 (Rust backend) + React/TypeScript**, tham khảo bố cục từ `xitrum-AI-studio`:
+    - Kết nối **KisorDoc FastAPI** (`api.py`) qua HTTP client Rust (`desktop/src-tauri/src/kisordoc.rs`) với các màn hình: **Sinh văn bản** (chọn Option, lọc Dữ liệu, chọn Template, Dry-run/Chạy), **Log & Kết quả** (poll log theo `log_offset`, mở thư mục, tải ZIP, lịch sử job), **Cài đặt** (`kisor_api_url`, thư mục lưu ZIP, Chrome profile).
+    - Giữ nguyên phần liên kết tài khoản/phiên/proxy **Muse.ai** từ `xitrum-AI-studio` (`sidecar-muse/runner.mjs`, `muse_runner.rs`, kiểm tra phiên qua Browser Profile hoặc Cookie, `AccountManager`, `ProxyManager`, lưu SQLite & OS Keychain/DPAPI).
+*   **Sửa lỗi tự động đóng các file Word đang mở (`kisorlib/file_utils.py`):**
+    - Sửa `clear_output_folder()` để chỉ chạy `taskkill` khi `CLOSE_WORD=true` (tuân thủ cấu hình `.env` / `AppConfig.CloseWord` và `TaskManagerProcess`), không còn ép đóng `WINWORD.exe` khi `CLOSE_WORD=false`.
+    - Bổ sung unit test tại `tests/test_file_utils.py`.
 
 ---
 

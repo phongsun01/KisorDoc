@@ -230,51 +230,53 @@ class JobStatusResponse(BaseModel):
 
 def _resolve_package_id(option: str, package_label: str) -> str:
     """
-    main.py dùng package_label (chuỗi hiển thị từ safe_format).
+    UI dùng package_label (chuỗi hiển thị từ safe_format theo cột Show).
     engine.py dùng package_id (giá trị cột key_id).
 
-    Hàm này query ds để map label → id.
-    Nếu package_label đã là ID (không chứa " - ") thì trả thẳng.
+    Hàm này query đúng sheet của option để map label → id.
+    Nếu không khớp label thì giả sử caller đã truyền thẳng ID.
     """
-    # Import lazy
-    from kisorlib.config import load_config          # type: ignore
     from kisorlib.dataset import DataSet             # type: ignore
+    from kisorlib.service import KisorService        # type: ignore
+    from kisorlib.utils import (                     # type: ignore
+        _parse_repeat_sheet_config,
+        resolve_sheet_query,
+        safe_format,
+    )
+    import re as _re
 
     cfg = load_config()
     ds = DataSet(cfg)
+    svc = KisorService(cfg, ds)
+    opt_config = svc.get_option_config(option)
 
-    # Đọc option config để lấy show_format và key_id
+    key_id = opt_config.get("key_id", "ID") or "ID"
+    show_format = opt_config.get("show", cfg.DefaultShow)
+    if "|" in show_format:
+        show_format = show_format.split("|")[0].strip()
+
+    sheet = opt_config.get("sheet", cfg.DataSheet)
+    if opt_config.get("type") == "Repeat":
+        left_sheet, _, _ = _parse_repeat_sheet_config(opt_config)
+        where_clause = ""
+        where_parts = _re.split(r"\s+WHERE\s+", sheet, flags=_re.IGNORECASE)
+        if len(where_parts) > 1:
+            where_clause = " WHERE " + where_parts[1].replace("==", "=").strip()
+        sql = (
+            f'SELECT * FROM "{left_sheet}"{where_clause}'
+            if left_sheet
+            else resolve_sheet_query(sheet)
+        )
+    else:
+        sql = resolve_sheet_query(sheet)
+
     try:
-        opt_rows = ds.query("SELECT * FROM Options")
-    except Exception:
-        opt_rows = []
-
-    key_id      = "ID"
-    show_format = "{TT}. {Số hiệu gói thầu} - {Tên gói thầu}"
-
-    for r in opt_rows:
-        k = str(r.get("Key", "")).strip()
-        if k == option:
-            key_id      = str(r.get("KeyId", "ID")).strip() or "ID"
-            show_format = str(r.get("Show", show_format)).strip()
-            break
-
-    # Query GoiThau rows và tìm dòng khớp label
-    try:
-        rows = ds.query(f'SELECT * FROM "{cfg.DataSheet}"')
+        rows = ds.query(sql)
     except Exception:
         return package_label
 
-    import re as _re
-
-    def _safe_format(pattern: str, row: dict) -> str:
-        res = pattern
-        for ph in _re.findall(r"\{(.*?)\}", pattern):
-            res = res.replace(f"{{{ph}}}", str(row.get(ph, "")).strip())
-        return res
-
     for row in rows:
-        label = _safe_format(show_format, row)
+        label = safe_format(show_format, row)
         if label == package_label:
             return str(row.get(key_id, package_label)).strip()
 
@@ -321,14 +323,17 @@ def get_options():
 @app.get("/packages", tags=["metadata"])
 def get_packages(option: str = Query(..., description="Option key, ví dụ 'Opt1'")):
     """
-    Trả về danh sách gói thầu theo option.
-    Mỗi item: {"id": "MS26-01", "label": "01. MS26-01 - Tên gói thầu"}
+    Trả về danh sách gói thầu theo option, định dạng theo cột Show của sheet Options.
+    Mỗi item: {"id": "...", "label": "01. MS26-01 - Tên gói thầu"}
     """
     try:
-        pkgs = list_packages(option)
-        # list_packages() trả về ID list; label cần query thêm
-        # Tạm thời trả id = label, sau bổ sung show_format
-        return [{"id": p, "label": p} for p in pkgs]
+        from kisorlib.dataset import DataSet             # type: ignore
+        from kisorlib.service import KisorService        # type: ignore
+
+        cfg = load_config()
+        ds = DataSet(cfg)
+        labels = KisorService(cfg, ds).get_packages(option)
+        return [{"id": label, "label": label} for label in labels]
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 

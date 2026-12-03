@@ -199,6 +199,7 @@ Ngoài giao diện Web Gradio mặc định, dự án có thêm ứng dụng Des
 * **KisorDoc FastAPI Backend:** Cần chạy song song để giao diện Desktop gọi API sinh văn bản.
 
 ### Bước 5.2: Khởi động Backend Python (FastAPI)
+cd D:\Antigravity\KisorDoc
 .venv\Scripts\Activate.ps1
 
 Mở terminal thứ nhất tại thư mục gốc `D:\Antigravity\KisorDoc` (đã kích hoạt `.venv`) và chạy:
