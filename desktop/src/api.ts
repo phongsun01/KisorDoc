@@ -5,6 +5,13 @@ export interface AppConfig {
   output_dir: string;
 }
 
+export interface KisorProjectConfig {
+  project_path: string;
+  data_folder: string;
+  template_folder: string;
+  file_folder: string;
+}
+
 export interface KisorOption {
   key: string;
   label: string;
@@ -13,6 +20,11 @@ export interface KisorOption {
 export interface KisorPackage {
   id: string;
   label: string;
+}
+
+export interface KisorTemplate {
+  file: string;
+  name: string;
 }
 
 export interface KisorGenerateRequest {
@@ -46,6 +58,7 @@ export interface KisorFileResult {
 
 export interface KisorJobResult {
   success: boolean;
+  cancelled?: boolean;
   total: number;
   succeeded: number;
   failed: number;
@@ -57,9 +70,11 @@ export interface KisorJobResult {
 
 export interface KisorJobStatus {
   job_id: string;
-  status: "pending" | "running" | "done" | "failed" | string;
+  status: "pending" | "running" | "done" | "failed" | "cancelled" | string;
   created_at: string;
   finished_at?: string | null;
+  total_count: number;
+  completed_count: number;
   log_count: number;
   log: KisorLogEvent[];
   result?: KisorJobResult | null;
@@ -79,11 +94,16 @@ export interface KisorJobSummary {
 export const api = {
   kisorHealth: () =>
     invoke<{ status: string; version: string; time: string }>("kisor_health"),
+  kisorHealthWithUrl: (url: string) =>
+    invoke<{ status: string; version: string; time: string }>(
+      "kisor_health_with_url",
+      { url }
+    ),
   kisorGetOptions: () => invoke<KisorOption[]>("kisor_get_options"),
   kisorGetPackages: (option: string) =>
     invoke<KisorPackage[]>("kisor_get_packages", { option }),
   kisorGetTemplates: (option: string) =>
-    invoke<string[]>("kisor_get_templates", { option }),
+    invoke<KisorTemplate[]>("kisor_get_templates", { option }),
   kisorGenerate: (request: KisorGenerateRequest) =>
     invoke<KisorJobCreated>("kisor_generate", { request }),
   kisorGetJob: (jobId: string, logOffset = 0) =>
@@ -92,6 +112,15 @@ export const api = {
     invoke<KisorJobSummary[]>("kisor_list_jobs", { limit }),
   kisorDeleteJob: (jobId: string) =>
     invoke<{ deleted: string }>("kisor_delete_job", { jobId }),
+  kisorCancelJob: (jobId: string) =>
+    invoke<{ job_id: string; status: string; cancelling: boolean }>(
+      "kisor_cancel_job",
+      { jobId }
+    ),
+  kisorGetProjectConfig: () =>
+    invoke<KisorProjectConfig>("kisor_get_project_config"),
+  kisorSaveProjectConfig: (config: KisorProjectConfig) =>
+    invoke<KisorProjectConfig>("kisor_save_project_config", { config }),
   kisorDownloadJobZip: (jobId: string, destPath?: string | null) =>
     invoke<string>("kisor_download_job_zip", { jobId, destPath: destPath ?? null }),
   openFolder: (path: string) => invoke<void>("open_folder", { path }),

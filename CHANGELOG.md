@@ -1,5 +1,18 @@
 # Changelog
 
+## [5.3.0] - 2026-12-03
+
+### Added
+- **Desktop Studio Rust (Tauri v2 + React/TS)** tại `desktop/`:
+  - Thanh tiến trình `x / tổng` theo từng template và nút **Hủy job** (`POST /jobs/{id}/cancel` truyền `cancel_event` qua `api.py` → `engine.py` → `generator.py`).
+  - Log tô màu theo mức độ (`info`/`warning`/`success`/`error`) và tự cuộn thông minh khi người dùng ở gần cuối khung log.
+  - Hộp thoại xác nhận trước khi xóa lịch sử job; giữ chấm trạng thái API khi thu gọn sidebar; hiển thị tên template theo cột `Name` của sheet `Workflow`.
+  - Menu **Cài đặt** hoàn chỉnh: tách riêng cấu hình Desktop (`settings.json`) và Dự án (`.env` qua `GET/PUT /config` có validation + loopback-only + rollback), nút `Dùng mặc định`, tự thêm `http://` & validate URL, nút `Kiểm tra kết nối` (`kisor_health_with_url`), badge `Chưa lưu` & cảnh báo khi đóng app.
+- **Sửa lỗi KisorDoc Core & API:**
+  - `clear_output_folder()` (`kisorlib/file_utils.py`): chỉ đóng `WINWORD.exe` khi `CLOSE_WORD=true`.
+  - `GET /packages` & `_resolve_package_id()` (`api.py`): lấy dữ liệu đúng theo cột `Show` và `Sheet` của `Options`.
+  - `list_templates()` (`kisorlib/engine.py`): loại bỏ `.bak`, thư mục `bak/`, `.tmp.docx`, `~$...`.
+
 ## [5.2.2] - 2026-08-12
 
 ### Added

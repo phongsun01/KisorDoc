@@ -331,6 +331,7 @@ def generate_many(
     max_retries:             int              = 3,
     retry_delay:             float            = 2.0,
     on_progress:             OnProgress       = None,
+    cancel_event                              = None,
 ) -> list[FileResult]:
     """
     Lặp qua danh sách template, gọi generate_one cho từng cái.
@@ -344,6 +345,15 @@ def generate_many(
     used_names : set[str]         = set()
 
     for step, (src_path, tpl_name) in enumerate(template_paths, start=1):
+        if cancel_event is not None and cancel_event.is_set():
+            _emit(
+                on_progress,
+                "warning",
+                f"Đã hủy theo yêu cầu người dùng (dừng trước '{tpl_name}')",
+                cancelled=True,
+            )
+            break
+
         _emit(on_progress, "info",
               f"[{step}/{total}] {tpl_name}",
               step=step, total=total, template=tpl_name)
@@ -373,6 +383,14 @@ def generate_many(
             on_progress             = on_progress,
         )
         results.append(result)
+        _emit(
+            on_progress,
+            "info",
+            f"Xong [{step}/{total}]: {tpl_name}",
+            progress_step=step,
+            progress_total=total,
+            template=tpl_name,
+        )
 
     return results
 

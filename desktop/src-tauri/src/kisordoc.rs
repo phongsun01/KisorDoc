@@ -15,6 +15,12 @@ pub struct KisorPackage {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KisorTemplate {
+    pub file: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KisorGenerateRequest {
     pub option: String,
     pub package_label: String,
@@ -28,6 +34,14 @@ pub struct KisorJobCreated {
     pub job_id: String,
     pub status: String,
     pub poll_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KisorProjectConfig {
+    pub project_path: String,
+    pub data_folder: String,
+    pub template_folder: String,
+    pub file_folder: String,
 }
 
 fn base_url(api_url: &str) -> String {
@@ -99,7 +113,7 @@ pub async fn get_templates(
     client: &reqwest::Client,
     api_url: &str,
     option: &str,
-) -> Result<Vec<String>, AppError> {
+) -> Result<Vec<KisorTemplate>, AppError> {
     let url = url::Url::parse_with_params(
         &format!("{}/templates", base_url(api_url)),
         &[("option", option)],
@@ -178,6 +192,48 @@ pub async fn delete_job(
         .send()
         .await
         .map_err(|e| AppError::Other(format!("Lỗi xóa job {}: {}", job_id, e)))?;
+    handle_response(resp).await
+}
+
+pub async fn cancel_job(
+    client: &reqwest::Client,
+    api_url: &str,
+    job_id: &str,
+) -> Result<serde_json::Value, AppError> {
+    let url = format!("{}/jobs/{}/cancel", base_url(api_url), job_id);
+    let resp = client
+        .post(&url)
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi hủy job {}: {}", job_id, e)))?;
+    handle_response(resp).await
+}
+
+pub async fn get_project_config(
+    client: &reqwest::Client,
+    api_url: &str,
+) -> Result<KisorProjectConfig, AppError> {
+    let url = format!("{}/config", base_url(api_url));
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi đọc cấu hình dự án (/config): {}", e)))?;
+    handle_response(resp).await
+}
+
+pub async fn save_project_config(
+    client: &reqwest::Client,
+    api_url: &str,
+    config: &KisorProjectConfig,
+) -> Result<KisorProjectConfig, AppError> {
+    let url = format!("{}/config", base_url(api_url));
+    let resp = client
+        .put(&url)
+        .json(config)
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi lưu cấu hình dự án (/config): {}", e)))?;
     handle_response(resp).await
 }
 

@@ -15,12 +15,18 @@ import {
   CheckSquare,
   Square,
   Sparkles,
+  Square as StopIcon,
+  CheckCircle,
+  XCircle,
+  Wifi,
 } from "lucide-react";
 import {
   api,
   AppConfig,
+  KisorProjectConfig,
   KisorOption,
   KisorPackage,
+  KisorTemplate,
   KisorJobStatus,
   KisorJobSummary,
   KisorLogEvent,
@@ -30,15 +36,66 @@ import "./App.css";
 
 type TabId = "generate" | "jobs" | "settings";
 
+const DEFAULT_API_URL = "http://127.0.0.1:8000";
+
+function normalizeApiUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return `http://${trimmed}`;
+}
+
+function validateApiUrl(raw: string): string | null {
+  const normalized = normalizeApiUrl(raw);
+  if (!normalized) return "Địa chỉ API không được để trống.";
+  try {
+    const parsed = new URL(normalized);
+    if (!parsed.hostname) return "Địa chỉ API thiếu tên máy chủ.";
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return "Chỉ hỗ trợ giao thức http:// hoặc https://.";
+    }
+    return null;
+  } catch {
+    return "Định dạng URL không hợp lệ (VD: http://127.0.0.1:8000).";
+  }
+}
+
 function App() {
   const [activeTab, setActiveTab] = useState<TabId>("generate");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
+  // Desktop settings (settings.json)
   const [config, setConfig] = useState<AppConfig>({
-    kisor_api_url: "http://127.0.0.1:8000",
+    kisor_api_url: DEFAULT_API_URL,
     output_dir: "",
   });
+  const [savedConfig, setSavedConfig] = useState<AppConfig>({
+    kisor_api_url: DEFAULT_API_URL,
+    output_dir: "",
+  });
+
+  // Project settings (.env)
+  const [projectConfig, setProjectConfig] = useState<KisorProjectConfig>({
+    project_path: "",
+    data_folder: "1. Data",
+    template_folder: "2. Templates",
+    file_folder: "3. Files",
+  });
+  const [savedProjectConfig, setSavedProjectConfig] = useState<KisorProjectConfig>({
+    project_path: "",
+    data_folder: "1. Data",
+    template_folder: "2. Templates",
+    file_folder: "3. Files",
+  });
+
+  const [savingDesktop, setSavingDesktop] = useState(false);
+  const [savingProject, setSavingProject] = useState(false);
+  const [testingUrl, setTestingUrl] = useState(false);
+  const [urlTestResult, setUrlTestResult] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
 
   const [apiStatus, setApiStatus] = useState<{
     ok: boolean;
@@ -47,23 +104,40 @@ function App() {
   } | null>(null);
   const [checkingApi, setCheckingApi] = useState(false);
 
+  // Generate states
   const [options, setOptions] = useState<KisorOption[]>([]);
   const [selectedOption, setSelectedOption] = useState<string>("");
   const [packages, setPackages] = useState<KisorPackage[]>([]);
   const [selectedPackage, setSelectedPackage] = useState<string>("");
   const [packageSearch, setPackageSearch] = useState("");
-  const [templates, setTemplates] = useState<string[]>([]);
+  const [templates, setTemplates] = useState<KisorTemplate[]>([]);
   const [selectedTemplates, setSelectedTemplates] = useState<string[]>([]);
   const [templateSearch, setTemplateSearch] = useState("");
   const [configRowRange, setConfigRowRange] = useState("");
   const [loadingMeta, setLoadingMeta] = useState(false);
 
+  // Jobs & Logs states
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [activeJob, setActiveJob] = useState<KisorJobStatus | null>(null);
   const [jobLogs, setJobLogs] = useState<KisorLogEvent[]>([]);
   const [jobsHistory, setJobsHistory] = useState<KisorJobSummary[]>([]);
   const [submittingJob, setSubmittingJob] = useState(false);
+  const [cancellingJob, setCancellingJob] = useState(false);
   const logOffsetRef = useRef<number>(0);
+  const logBoxRef = useRef<HTMLDivElement | null>(null);
+  const stickToBottomRef = useRef<boolean>(true);
+
+  const apiUrlError = validateApiUrl(config.kisor_api_url);
+
+  const hasUnsavedDesktopChanges =
+    config.kisor_api_url.trim() !== savedConfig.kisor_api_url.trim() ||
+    config.output_dir.trim() !== savedConfig.output_dir.trim();
+
+  const hasUnsavedProjectChanges =
+    projectConfig.project_path.trim() !== savedProjectConfig.project_path.trim() ||
+    projectConfig.data_folder.trim() !== savedProjectConfig.data_folder.trim() ||
+    projectConfig.template_folder.trim() !== savedProjectConfig.template_folder.trim() ||
+    projectConfig.file_folder.trim() !== savedProjectConfig.file_folder.trim();
 
   const addToast = (type: ToastItem["type"], message: string) => {
     const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -77,11 +151,24 @@ function App() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   };
 
+  // Warn only when closing app with unsaved settings
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (hasUnsavedDesktopChanges || hasUnsavedProjectChanges) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [hasUnsavedDesktopChanges, hasUnsavedProjectChanges]);
+
   useEffect(() => {
     const init = async () => {
       try {
         const cfg = await api.getSettings();
         setConfig(cfg);
+        setSavedConfig(cfg);
       } catch (e) {
         console.error("Init settings error:", e);
       }
@@ -90,18 +177,31 @@ function App() {
     init();
   }, []);
 
-  const refreshKisorApi = async () => {
+  const loadProjectConfigFromApi = async () => {
+    try {
+      const pcfg = await api.kisorGetProjectConfig();
+      setProjectConfig(pcfg);
+      setSavedProjectConfig(pcfg);
+    } catch (e) {
+      console.error("Load project config error:", e);
+    }
+  };
+
+  const refreshKisorApi = async (forceResetSelection = false) => {
     setCheckingApi(true);
     try {
       const health = await api.kisorHealth();
       setApiStatus({ ok: true, version: health.version });
       const opts = await api.kisorGetOptions();
       setOptions(opts);
-      if (opts.length > 0 && !selectedOption) {
+      if (forceResetSelection) {
+        setSelectedOption(opts.length > 0 ? opts[0].key : "");
+      } else if (opts.length > 0 && !selectedOption) {
         setSelectedOption(opts[0].key);
       }
       const jobs = await api.kisorListJobs(20);
       setJobsHistory(jobs);
+      await loadProjectConfigFromApi();
     } catch (e: any) {
       setApiStatus({ ok: false, error: String(e) });
     } finally {
@@ -110,7 +210,13 @@ function App() {
   };
 
   useEffect(() => {
-    if (!selectedOption) return;
+    if (!selectedOption) {
+      setPackages([]);
+      setSelectedPackage("");
+      setTemplates([]);
+      setSelectedTemplates([]);
+      return;
+    }
     const loadOptionData = async () => {
       setLoadingMeta(true);
       try {
@@ -122,7 +228,9 @@ function App() {
         setSelectedPackage(pkgs.length > 0 ? pkgs[0].label : "");
         setTemplates(
           tpls.filter(
-            (t) => !t.toLowerCase().includes(".bak") && !t.startsWith("~$")
+            (t) =>
+              !t.file.toLowerCase().includes(".bak") &&
+              !t.file.startsWith("~$")
           )
         );
         setSelectedTemplates([]);
@@ -134,6 +242,21 @@ function App() {
     };
     loadOptionData();
   }, [selectedOption]);
+
+  // Smart auto-scroll when near bottom
+  const handleLogScroll = () => {
+    const el = logBoxRef.current;
+    if (!el) return;
+    stickToBottomRef.current =
+      el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+  };
+
+  useEffect(() => {
+    const el = logBoxRef.current;
+    if (el && stickToBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [jobLogs.length]);
 
   useEffect(() => {
     if (!activeJobId) return;
@@ -149,11 +272,18 @@ function App() {
           logOffsetRef.current += status.log.length;
           setJobLogs((prev) => [...prev, ...status.log]);
         }
-        if (status.status === "done" || status.status === "failed") {
+        if (
+          status.status === "done" ||
+          status.status === "failed" ||
+          status.status === "cancelled"
+        ) {
+          setCancellingJob(false);
           const jobs = await api.kisorListJobs(20);
           setJobsHistory(jobs);
           if (status.status === "done") {
             addToast("success", "Hoàn thành xử lý tài liệu!");
+          } else if (status.status === "cancelled") {
+            addToast("warn", "Đã hủy job xử lý tài liệu.");
           } else {
             addToast("error", `Job thất bại: ${status.error || "Xem log chi tiết"}`);
           }
@@ -197,8 +327,10 @@ function App() {
         dry_run: dryRun,
       });
       logOffsetRef.current = 0;
+      stickToBottomRef.current = true;
       setJobLogs([]);
       setActiveJob(null);
+      setCancellingJob(false);
       setActiveJobId(created.job_id);
       setActiveTab("jobs");
       addToast(
@@ -214,9 +346,22 @@ function App() {
     }
   };
 
+  const handleCancelActiveJob = async () => {
+    if (!activeJobId) return;
+    setCancellingJob(true);
+    try {
+      await api.kisorCancelJob(activeJobId);
+      addToast("info", "Đã gửi yêu cầu hủy — sẽ dừng sau template hiện tại.");
+    } catch (e: any) {
+      setCancellingJob(false);
+      addToast("error", `Không hủy được job: ${e}`);
+    }
+  };
+
   const handleInspectJob = async (jobId: string) => {
     try {
       logOffsetRef.current = 0;
+      stickToBottomRef.current = true;
       const status = await api.kisorGetJob(jobId, 0);
       logOffsetRef.current = status.log?.length || 0;
       setJobLogs(status.log || []);
@@ -238,6 +383,11 @@ function App() {
   };
 
   const handleDeleteJob = async (jobId: string) => {
+    const ok = window.confirm(
+      "Bạn có chắc muốn xóa job này khỏi danh sách?\n(Chỉ xóa lịch sử job trong bộ nhớ API, không xóa file Word trên đĩa.)"
+    );
+    if (!ok) return;
+
     try {
       await api.kisorDeleteJob(jobId);
       setJobsHistory((prev) => prev.filter((j) => j.job_id !== jobId));
@@ -252,21 +402,96 @@ function App() {
     }
   };
 
-  const handleSaveSettings = async () => {
+  const handleTestConnectionInSettings = async () => {
+    const normalized = normalizeApiUrl(config.kisor_api_url);
+    if (normalized !== config.kisor_api_url) {
+      setConfig((prev) => ({ ...prev, kisor_api_url: normalized }));
+    }
+    const err = validateApiUrl(normalized);
+    if (err) {
+      setUrlTestResult({ ok: false, message: err });
+      return;
+    }
+
+    setTestingUrl(true);
+    setUrlTestResult(null);
     try {
-      await api.saveSettings(config);
-      addToast("success", "Đã lưu cấu hình thành công!");
-      await refreshKisorApi();
+      const res = await api.kisorHealthWithUrl(normalized);
+      setUrlTestResult({
+        ok: true,
+        message: `Kết nối thành công — KisorDoc API v${res.version} đang hoạt động.`,
+      });
     } catch (e: any) {
-      addToast("error", `Lỗi lưu cấu hình: ${e}`);
+      setUrlTestResult({
+        ok: false,
+        message: `Không kết nối được: ${String(e)}`,
+      });
+    } finally {
+      setTestingUrl(false);
     }
   };
 
-  const handlePickOutputDirectory = async () => {
+  const handleSaveDesktopSettings = async () => {
+    const normalized = normalizeApiUrl(config.kisor_api_url);
+    const err = validateApiUrl(normalized);
+    if (err) {
+      addToast("error", err);
+      return;
+    }
+
+    setSavingDesktop(true);
+    try {
+      const toSave: AppConfig = {
+        kisor_api_url: normalized,
+        output_dir: config.output_dir.trim(),
+      };
+      await api.saveSettings(toSave);
+      const reloaded = await api.getSettings();
+      setConfig(reloaded);
+      setSavedConfig(reloaded);
+      addToast("success", "Đã lưu cấu hình Desktop (settings.json)!");
+      await refreshKisorApi();
+    } catch (e: any) {
+      addToast("error", `Lỗi lưu cấu hình Desktop: ${e}`);
+    } finally {
+      setSavingDesktop(false);
+    }
+  };
+
+  const handleSaveProjectSettings = async () => {
+    setSavingProject(true);
+    try {
+      const saved = await api.kisorSaveProjectConfig({
+        project_path: projectConfig.project_path.trim(),
+        data_folder: projectConfig.data_folder.trim(),
+        template_folder: projectConfig.template_folder.trim(),
+        file_folder: projectConfig.file_folder.trim(),
+      });
+      setProjectConfig(saved);
+      setSavedProjectConfig(saved);
+      setSelectedOption("");
+      setPackages([]);
+      setSelectedPackage("");
+      setTemplates([]);
+      setSelectedTemplates([]);
+      addToast("success", "Đã lưu cấu hình Dự án (.env) và tải lại dữ liệu!");
+      await refreshKisorApi(true);
+    } catch (e: any) {
+      addToast("error", `Lỗi lưu cấu hình Dự án: ${e}`);
+    } finally {
+      setSavingProject(false);
+    }
+  };
+
+  const handlePickDirectory = async (target: "zip" | "project") => {
     try {
       const selected = await openDialog({ directory: true, multiple: false });
       if (typeof selected === "string" && selected) {
-        setConfig((prev) => ({ ...prev, output_dir: selected }));
+        if (target === "zip") {
+          setConfig((prev) => ({ ...prev, output_dir: selected }));
+        } else {
+          setProjectConfig((prev) => ({ ...prev, project_path: selected }));
+        }
       }
     } catch (e: any) {
       addToast("error", `Lỗi chọn thư mục: ${e}`);
@@ -276,9 +501,20 @@ function App() {
   const filteredPackages = packages.filter((p) =>
     p.label.toLowerCase().includes(packageSearch.toLowerCase())
   );
-  const filteredTemplates = templates.filter((t) =>
-    t.toLowerCase().includes(templateSearch.toLowerCase())
+  const filteredTemplates = templates.filter(
+    (t) =>
+      t.name.toLowerCase().includes(templateSearch.toLowerCase()) ||
+      t.file.toLowerCase().includes(templateSearch.toLowerCase())
   );
+
+  const totalCount = activeJob?.total_count || activeJob?.result?.total || 0;
+  const completedCount =
+    activeJob?.completed_count ??
+    (activeJob?.result ? activeJob.result.succeeded + activeJob.result.failed : 0);
+  const progressPct =
+    totalCount > 0 ? Math.min(100, Math.round((completedCount / totalCount) * 100)) : 0;
+  const isJobRunning =
+    activeJob?.status === "pending" || activeJob?.status === "running";
 
   return (
     <div className="app-container">
@@ -331,26 +567,25 @@ function App() {
           </button>
         </nav>
 
-        {!sidebarCollapsed && (
-          <div style={{ marginTop: "auto", padding: "10px 8px", fontSize: "12px", color: "#64748b" }}>
-            <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-              <span
-                style={{
-                  width: 8,
-                  height: 8,
-                  borderRadius: "50%",
-                  backgroundColor: apiStatus?.ok ? "#22c55e" : "#ef4444",
-                  display: "inline-block",
-                }}
-              />
-              <span>
-                {apiStatus?.ok
-                  ? `API v${apiStatus.version || "?"} Online`
-                  : "API Offline"}
-              </span>
-            </div>
-          </div>
-        )}
+        <div
+          className="sidebar-status"
+          title={
+            apiStatus?.ok
+              ? `API v${apiStatus.version || "?"} Online`
+              : "API Offline"
+          }
+        >
+          <span
+            className={`status-dot ${apiStatus?.ok ? "online" : "offline"}`}
+          />
+          {!sidebarCollapsed && (
+            <span>
+              {apiStatus?.ok
+                ? `API v${apiStatus.version || "?"} Online`
+                : "API Offline"}
+            </span>
+          )}
+        </div>
       </aside>
 
       <main className="main-content">
@@ -363,17 +598,17 @@ function App() {
             </h1>
             <p className="subtitle">
               {activeTab === "generate" &&
-                "Chọn quy trình, gói dữ liệu (hiển thị theo cột Show) và template Word"}
+                "Chọn quy trình, gói dữ liệu (theo cột Show) và template Word (theo cột Name)"}
               {activeTab === "jobs" &&
-                "Theo dõi tiến trình, xem log chi tiết và mở thư mục file đầu ra"}
+                "Theo dõi tiến trình, xem log chi tiết, hủy job hoặc mở thư mục đầu ra"}
               {activeTab === "settings" &&
-                "Thiết lập địa chỉ KisorDoc FastAPI và thư mục lưu ZIP tải về"}
+                "Quản lý kết nối KisorDoc API (settings.json) và thư mục dự án (.env)"}
             </p>
           </div>
           <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
             <button
               className="secondary-btn"
-              onClick={refreshKisorApi}
+              onClick={() => refreshKisorApi(false)}
               disabled={checkingApi}
             >
               <RotateCw size={15} className={checkingApi ? "spin" : ""} />
@@ -469,6 +704,8 @@ function App() {
                       display: "flex",
                       justifyContent: "space-between",
                       alignItems: "center",
+                      flexWrap: "wrap",
+                      gap: "8px",
                       marginBottom: "12px",
                     }}
                   >
@@ -478,10 +715,12 @@ function App() {
                     <div style={{ display: "flex", gap: "8px" }}>
                       <button
                         className="secondary-btn sm-btn"
-                        onClick={() => setSelectedTemplates([...filteredTemplates])}
+                        onClick={() =>
+                          setSelectedTemplates(filteredTemplates.map((t) => t.file))
+                        }
                         disabled={filteredTemplates.length === 0}
                       >
-                        <CheckSquare size={14} /> Chọn tất cả
+                        <CheckSquare size={14} /> Chọn tất cả (đang lọc)
                       </button>
                       <button
                         className="secondary-btn sm-btn"
@@ -524,17 +763,13 @@ function App() {
                       </div>
                     ) : (
                       filteredTemplates.map((tpl) => {
-                        const checked = selectedTemplates.includes(tpl);
+                        const checked = selectedTemplates.includes(tpl.file);
                         return (
                           <label
-                            key={tpl}
+                            key={tpl.file}
+                            className="template-row"
+                            title={tpl.file}
                             style={{
-                              display: "flex",
-                              alignItems: "center",
-                              gap: "10px",
-                              padding: "6px 10px",
-                              borderRadius: "6px",
-                              cursor: "pointer",
                               backgroundColor: checked ? "#eff6ff" : "transparent",
                             }}
                           >
@@ -543,15 +778,30 @@ function App() {
                               checked={checked}
                               onChange={(e) => {
                                 if (e.target.checked) {
-                                  setSelectedTemplates((prev) => [...prev, tpl]);
+                                  setSelectedTemplates((prev) => [...prev, tpl.file]);
                                 } else {
                                   setSelectedTemplates((prev) =>
-                                    prev.filter((item) => item !== tpl)
+                                    prev.filter((item) => item !== tpl.file)
                                   );
                                 }
                               }}
                             />
-                            <span style={{ fontSize: "14px" }}>{tpl}</span>
+                            <div style={{ minWidth: 0, flex: 1 }}>
+                              <div
+                                style={{
+                                  fontSize: "14px",
+                                  fontWeight: 500,
+                                  color: "var(--text-main)",
+                                }}
+                              >
+                                {tpl.name}
+                              </div>
+                              {tpl.name !== tpl.file && (
+                                <div style={{ fontSize: "12px", color: "var(--text-muted)" }}>
+                                  {tpl.file}
+                                </div>
+                              )}
+                            </div>
                           </label>
                         );
                       })
@@ -590,6 +840,8 @@ function App() {
                       display: "flex",
                       justifyContent: "space-between",
                       alignItems: "center",
+                      flexWrap: "wrap",
+                      gap: "10px",
                       marginBottom: "12px",
                     }}
                   >
@@ -607,6 +859,16 @@ function App() {
                       )}
                     </div>
                     <div style={{ display: "flex", gap: "8px" }}>
+                      {isJobRunning && (
+                        <button
+                          className="danger-btn sm-btn"
+                          onClick={handleCancelActiveJob}
+                          disabled={cancellingJob}
+                        >
+                          <StopIcon size={14} />
+                          {cancellingJob ? "Đang hủy..." : "Hủy job"}
+                        </button>
+                      )}
                       {activeJob.status === "done" && (
                         <button
                           className="primary-btn sm-btn"
@@ -626,28 +888,48 @@ function App() {
                     </div>
                   </div>
 
+                  {totalCount > 0 && (
+                    <div className="progress-wrap">
+                      <div className="progress-header">
+                        <span>
+                          Tiến độ: {completedCount} / {totalCount} template
+                        </span>
+                        <span>{progressPct}%</span>
+                      </div>
+                      <div className="progress-track">
+                        <div
+                          className={`progress-fill ${activeJob.status}`}
+                          style={{ width: `${progressPct}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
                   <div
-                    style={{
-                      backgroundColor: "#0f172a",
-                      color: "#e2e8f0",
-                      borderRadius: "8px",
-                      padding: "12px",
-                      maxHeight: "260px",
-                      overflowY: "auto",
-                      fontFamily: "monospace",
-                      fontSize: "12.5px",
-                      lineHeight: 1.6,
-                    }}
+                    ref={logBoxRef}
+                    onScroll={handleLogScroll}
+                    className="log-box"
                   >
                     {jobLogs.length === 0 ? (
                       <div style={{ color: "#94a3b8" }}>Đang chờ log...</div>
                     ) : (
-                      jobLogs.map((ev, idx) => (
-                        <div key={idx}>
-                          <span style={{ color: "#64748b" }}>[{ev.level || "info"}]</span>{" "}
-                          {ev.message || JSON.stringify(ev)}
-                        </div>
-                      ))
+                      jobLogs.map((ev, idx) => {
+                        const lvl = (ev.level || "info").toLowerCase();
+                        const lineClass =
+                          lvl === "error"
+                            ? "log-line-error"
+                            : lvl === "warning"
+                            ? "log-line-warning"
+                            : lvl === "success"
+                            ? "log-line-success"
+                            : "log-line-info";
+                        return (
+                          <div key={idx} className={lineClass}>
+                            <span style={{ opacity: 0.7 }}>[{lvl}]</span>{" "}
+                            {ev.message || JSON.stringify(ev)}
+                          </div>
+                        );
+                      })
                     )}
                   </div>
                 </div>
@@ -663,7 +945,7 @@ function App() {
                   }}
                 >
                   <h3 style={{ margin: 0 }}>Lịch Sử Job Gần Đây</h3>
-                  <button className="secondary-btn sm-btn" onClick={refreshKisorApi}>
+                  <button className="secondary-btn sm-btn" onClick={() => refreshKisorApi(false)}>
                     <RotateCw size={14} /> Làm mới
                   </button>
                 </div>
@@ -684,9 +966,10 @@ function App() {
                           padding: "10px 12px",
                           border: "1px solid var(--border-color)",
                           borderRadius: "8px",
+                          gap: "12px",
                         }}
                       >
-                        <div>
+                        <div style={{ minWidth: 0 }}>
                           <div style={{ fontWeight: 600, fontSize: "14px" }}>
                             {job.option} — {job.package_id} ({job.templates.length} template)
                           </div>
@@ -695,7 +978,7 @@ function App() {
                             {new Date(job.created_at).toLocaleString("vi-VN")}
                           </div>
                         </div>
-                        <div style={{ display: "flex", gap: "8px" }}>
+                        <div style={{ display: "flex", gap: "8px", flexShrink: 0 }}>
                           <button
                             className="secondary-btn sm-btn"
                             onClick={() => handleInspectJob(job.job_id)}
@@ -713,7 +996,7 @@ function App() {
                           <button
                             className="secondary-btn sm-btn"
                             onClick={() => handleDeleteJob(job.job_id)}
-                            title="Xóa job"
+                            title="Xóa job khỏi danh sách"
                           >
                             <Trash2 size={14} />
                           </button>
@@ -727,46 +1010,207 @@ function App() {
           )}
 
           {activeTab === "settings" && (
-            <div className="panel-card" style={{ maxWidth: "760px" }}>
-              <h3 style={{ marginBottom: "16px" }}>Cấu Hình KisorDoc</h3>
+            <div style={{ display: "flex", flexDirection: "column", gap: "18px", maxWidth: "800px" }}>
+              {/* Card 1: Desktop settings.json */}
+              <div className="panel-card" style={{ marginBottom: 0 }}>
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    marginBottom: "14px",
+                  }}
+                >
+                  <h3 style={{ margin: 0 }}>1. Cấu Hình Ứng Dụng Desktop (settings.json)</h3>
+                  {hasUnsavedDesktopChanges && (
+                    <span className="badge-unsaved">Chưa lưu</span>
+                  )}
+                </div>
 
-              <div className="form-group">
-                <label>KisorDoc FastAPI URL</label>
-                <input
-                  type="text"
-                  className="text-input"
-                  value={config.kisor_api_url}
-                  onChange={(e) =>
-                    setConfig((prev) => ({ ...prev, kisor_api_url: e.target.value }))
-                  }
-                  placeholder="http://127.0.0.1:8000"
-                />
-              </div>
+                <div className="form-group">
+                  <label>KisorDoc FastAPI URL</label>
+                  <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                    <input
+                      type="text"
+                      className={`text-input ${apiUrlError ? "input-error" : ""}`}
+                      style={{ flex: 1, minWidth: "240px" }}
+                      value={config.kisor_api_url}
+                      onChange={(e) => {
+                        setUrlTestResult(null);
+                        setConfig((prev) => ({ ...prev, kisor_api_url: e.target.value }));
+                      }}
+                      onBlur={() => {
+                        const norm = normalizeApiUrl(config.kisor_api_url);
+                        if (norm && norm !== config.kisor_api_url) {
+                          setConfig((prev) => ({ ...prev, kisor_api_url: norm }));
+                        }
+                      }}
+                      placeholder={DEFAULT_API_URL}
+                    />
+                    <button
+                      type="button"
+                      className="secondary-btn"
+                      onClick={() => {
+                        setUrlTestResult(null);
+                        setConfig((prev) => ({ ...prev, kisor_api_url: DEFAULT_API_URL }));
+                      }}
+                    >
+                      Dùng mặc định
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary-btn"
+                      onClick={handleTestConnectionInSettings}
+                      disabled={testingUrl || Boolean(apiUrlError)}
+                    >
+                      <Wifi size={15} />
+                      {testingUrl ? "Đang kiểm tra..." : "Kiểm tra kết nối"}
+                    </button>
+                  </div>
+                  {apiUrlError && <span className="field-error">{apiUrlError}</span>}
+                  {urlTestResult && (
+                    <div className={`conn-banner ${urlTestResult.ok ? "ok" : "err"}`}>
+                      {urlTestResult.ok ? <CheckCircle size={16} /> : <XCircle size={16} />}
+                      <span>{urlTestResult.message}</span>
+                    </div>
+                  )}
+                </div>
 
-              <div className="form-group" style={{ marginTop: "14px" }}>
-                <label>Thư mục lưu file ZIP tải về</label>
-                <div style={{ display: "flex", gap: "8px" }}>
-                  <input
-                    type="text"
-                    className="text-input"
-                    value={config.output_dir}
-                    onChange={(e) =>
-                      setConfig((prev) => ({ ...prev, output_dir: e.target.value }))
-                    }
-                  />
+                <div className="form-group" style={{ marginTop: "14px" }}>
+                  <label>Thư mục lưu file ZIP tải về</label>
+                  <div style={{ display: "flex", gap: "8px" }}>
+                    <input
+                      type="text"
+                      className="text-input"
+                      value={config.output_dir}
+                      onChange={(e) =>
+                        setConfig((prev) => ({ ...prev, output_dir: e.target.value }))
+                      }
+                    />
+                    <button
+                      type="button"
+                      className="secondary-btn"
+                      onClick={() => handlePickDirectory("zip")}
+                    >
+                      <FolderOpen size={15} /> Chọn
+                    </button>
+                  </div>
+                  <span className="field-hint">
+                    Chỉ dùng để lưu file <code>.zip</code> khi bấm "Tải ZIP Output" (không phải thư mục{" "}
+                    <code>3. Files</code> nơi KisorDoc sinh file Word). Nếu để trống sẽ tự lưu vào{" "}
+                    <code>Documents\KisorDoc_Outputs</code>.
+                  </span>
+                </div>
+
+                <div style={{ marginTop: "16px" }}>
                   <button
-                    className="secondary-btn"
-                    onClick={handlePickOutputDirectory}
+                    className="primary-btn"
+                    onClick={handleSaveDesktopSettings}
+                    disabled={!hasUnsavedDesktopChanges || Boolean(apiUrlError) || savingDesktop}
                   >
-                    <FolderOpen size={15} /> Chọn
+                    {savingDesktop ? "Đang lưu..." : "Lưu Cấu Hình Desktop"}
                   </button>
                 </div>
               </div>
 
-              <div style={{ marginTop: "20px" }}>
-                <button className="primary-btn" onClick={handleSaveSettings}>
-                  Lưu Cấu Hình
-                </button>
+              {/* Card 2: Backend .env */}
+              <div className="panel-card" style={{ marginBottom: 0 }}>
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    marginBottom: "14px",
+                  }}
+                >
+                  <h3 style={{ margin: 0 }}>2. Cấu Hình Thư Mục Dự Án (.env Backend)</h3>
+                  {hasUnsavedProjectChanges && (
+                    <span className="badge-unsaved">Chưa lưu</span>
+                  )}
+                </div>
+
+                <div className="form-group">
+                  <label>Thư mục gốc dự án (PROJECT_PATH)</label>
+                  <div style={{ display: "flex", gap: "8px" }}>
+                    <input
+                      type="text"
+                      className="text-input"
+                      value={projectConfig.project_path}
+                      onChange={(e) =>
+                        setProjectConfig((prev) => ({ ...prev, project_path: e.target.value }))
+                      }
+                      placeholder="VD: D:\Antigravity\1. Tu dong xu ly tai lieu"
+                    />
+                    <button
+                      type="button"
+                      className="secondary-btn"
+                      onClick={() => handlePickDirectory("project")}
+                    >
+                      <FolderOpen size={15} /> Chọn
+                    </button>
+                  </div>
+                </div>
+
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
+                    gap: "12px",
+                    marginTop: "14px",
+                  }}
+                >
+                  <div className="form-group">
+                    <label>Thư mục Data (DATA_FOLDER)</label>
+                    <input
+                      type="text"
+                      className="text-input"
+                      value={projectConfig.data_folder}
+                      onChange={(e) =>
+                        setProjectConfig((prev) => ({ ...prev, data_folder: e.target.value }))
+                      }
+                    />
+                  </div>
+                  <div className="form-group">
+                    <label>Thư mục Templates (TEMPLATE_FOLDER)</label>
+                    <input
+                      type="text"
+                      className="text-input"
+                      value={projectConfig.template_folder}
+                      onChange={(e) =>
+                        setProjectConfig((prev) => ({
+                          ...prev,
+                          template_folder: e.target.value,
+                        }))
+                      }
+                    />
+                  </div>
+                  <div className="form-group">
+                    <label>Thư mục Output (FILE_FOLDER)</label>
+                    <input
+                      type="text"
+                      className="text-input"
+                      value={projectConfig.file_folder}
+                      onChange={(e) =>
+                        setProjectConfig((prev) => ({ ...prev, file_folder: e.target.value }))
+                      }
+                    />
+                  </div>
+                </div>
+
+                <p className="field-hint" style={{ marginTop: "10px" }}>
+                  Lưu trực tiếp vào file <code>.env</code> trên máy chủ localhost và tự động tải lại danh sách
+                  Quy trình / Gói dữ liệu / Template.
+                </p>
+
+                <div style={{ marginTop: "16px" }}>
+                  <button
+                    className="primary-btn"
+                    onClick={handleSaveProjectSettings}
+                    disabled={!hasUnsavedProjectChanges || !apiStatus?.ok || savingProject}
+                  >
+                    {savingProject ? "Đang lưu..." : "Lưu Cấu Hình Dự Án (.env)"}
+                  </button>
+                </div>
               </div>
             </div>
           )}

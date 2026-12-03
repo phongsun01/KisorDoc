@@ -42,6 +42,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             kisor_health,
+            kisor_health_with_url,
             kisor_get_options,
             kisor_get_packages,
             kisor_get_templates,
@@ -49,6 +50,9 @@ pub fn run() {
             kisor_get_job,
             kisor_list_jobs,
             kisor_delete_job,
+            kisor_cancel_job,
+            kisor_get_project_config,
+            kisor_save_project_config,
             kisor_download_job_zip,
             open_folder,
             get_settings,

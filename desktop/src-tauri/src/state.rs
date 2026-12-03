@@ -37,12 +37,19 @@ impl AppState {
     }
 
     pub fn save_config(&self, new_cfg: &AppConfig) -> Result<(), AppError> {
+        let mut normalized = new_cfg.clone();
+        if normalized.output_dir.trim().is_empty() {
+            normalized.output_dir = AppConfig::default().output_dir;
+        }
+        if normalized.kisor_api_url.trim().is_empty() {
+            normalized.kisor_api_url = AppConfig::default().kisor_api_url;
+        }
         if let Some(parent) = self.config_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let json = serde_json::to_string_pretty(new_cfg)?;
+        let json = serde_json::to_string_pretty(&normalized)?;
         std::fs::write(&self.config_path, json)?;
-        *self.config.lock().expect("Config mutex poisoned") = new_cfg.clone();
+        *self.config.lock().expect("Config mutex poisoned") = normalized;
         Ok(())
     }
 }

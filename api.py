@@ -34,7 +34,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Query
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
@@ -83,25 +83,29 @@ app.add_middleware(
 # ──────────────────────────────────────────────────────────────────────────────
 
 class JobStatus(str, Enum):
-    PENDING  = "pending"
-    RUNNING  = "running"
-    DONE     = "done"
-    FAILED   = "failed"
+    PENDING   = "pending"
+    RUNNING   = "running"
+    DONE      = "done"
+    FAILED    = "failed"
+    CANCELLED = "cancelled"
 
 
 class JobRecord(BaseModel):
-    job_id:     str
-    status:     JobStatus = JobStatus.PENDING
-    created_at: str
-    finished_at: Optional[str] = None
-    request:    Dict[str, Any] = {}
-    log:        List[Dict[str, Any]] = []
-    result:     Optional[Dict[str, Any]] = None
-    error:      Optional[str] = None
+    job_id:          str
+    status:          JobStatus = JobStatus.PENDING
+    created_at:      str
+    finished_at:     Optional[str] = None
+    total_count:     int = 0
+    completed_count: int = 0
+    request:         Dict[str, Any] = {}
+    log:             List[Dict[str, Any]] = []
+    result:          Optional[Dict[str, Any]] = None
+    error:           Optional[str] = None
 
 
-# Dict[job_id → JobRecord]  +  Lock để thread-safe
+# Dict[job_id → JobRecord]  +  Dict[job_id → Event]  +  Lock để thread-safe
 _job_store: Dict[str, JobRecord] = {}
+_cancel_events: Dict[str, threading.Event] = {}
 _store_lock = threading.Lock()
 
 # Giữ tối đa N job gần nhất trong memory
@@ -113,14 +117,18 @@ def _new_job(req: GenerateRequest) -> JobRecord:
     record = JobRecord(
         job_id=job_id,
         created_at=datetime.now().isoformat(),
+        total_count=len(req.templates),
+        completed_count=0,
         request=req.model_dump(),
     )
     with _store_lock:
         _job_store[job_id] = record
+        _cancel_events[job_id] = threading.Event()
         # Evict job cũ nhất nếu vượt giới hạn
         if len(_job_store) > _MAX_JOBS:
             oldest = next(iter(_job_store))
             del _job_store[oldest]
+            _cancel_events.pop(oldest, None)
     return record
 
 
@@ -146,23 +154,51 @@ def _update_job(job_id: str, **kwargs):
 
 def _run_job(job_id: str, req: GenerateRequest):
     """Chạy trong background thread — cập nhật job store qua callback."""
+    with _store_lock:
+        cancel_ev = _cancel_events.get(job_id)
+
+    if cancel_ev is not None and cancel_ev.is_set():
+        _update_job(
+            job_id,
+            status=JobStatus.CANCELLED,
+            finished_at=datetime.now().isoformat(),
+        )
+        with _store_lock:
+            _cancel_events.pop(job_id, None)
+        return
+
     _update_job(job_id, status=JobStatus.RUNNING)
 
     def on_progress(event: dict):
         with _store_lock:
             job = _job_store.get(job_id)
             if job:
+                if "progress_step" in event:
+                    job.completed_count = int(event["progress_step"])
+                    if "progress_total" in event:
+                        job.total_count = int(event["progress_total"])
                 job.log.append({**event, "ts": datetime.now().isoformat()})
 
     try:
-        result: GenerateResult = generate_documents(req, on_progress=on_progress)
+        result: GenerateResult = generate_documents(
+            req,
+            on_progress=on_progress,
+            cancel_event=cancel_ev,
+        )
+
+        final_status = (
+            JobStatus.CANCELLED
+            if result.cancelled
+            else (JobStatus.DONE if result.success else JobStatus.FAILED)
+        )
 
         _update_job(
             job_id,
-            status=JobStatus.DONE if result.success else JobStatus.FAILED,
+            status=final_status,
             finished_at=datetime.now().isoformat(),
             result={
                 "success":          result.success,
+                "cancelled":        result.cancelled,
                 "total":            result.total,
                 "succeeded":        result.succeeded,
                 "failed":           result.failed,
@@ -187,6 +223,9 @@ def _run_job(job_id: str, req: GenerateRequest):
             finished_at=datetime.now().isoformat(),
             error=str(exc),
         )
+    finally:
+        with _store_lock:
+            _cancel_events.pop(job_id, None)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -214,14 +253,16 @@ class JobCreatedResponse(BaseModel):
 
 
 class JobStatusResponse(BaseModel):
-    job_id:      str
-    status:      str
-    created_at:  str
-    finished_at: Optional[str]
-    log_count:   int
-    log:         List[Dict[str, Any]]
-    result:      Optional[Dict[str, Any]]
-    error:       Optional[str]
+    job_id:          str
+    status:          str
+    created_at:      str
+    finished_at:     Optional[str]
+    total_count:     int = 0
+    completed_count: int = 0
+    log_count:       int
+    log:             List[Dict[str, Any]]
+    result:          Optional[Dict[str, Any]]
+    error:           Optional[str]
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -340,9 +381,40 @@ def get_packages(option: str = Query(..., description="Option key, ví dụ 'Opt
 
 @app.get("/templates", tags=["metadata"])
 def get_templates(option: str = Query(..., description="Option key, ví dụ 'Opt1'")):
-    """Trả về danh sách tên template (không extension) theo option."""
+    """
+    Trả về danh sách template theo option, kèm tên hiển thị từ cột Name của sheet Workflow.
+    Mỗi item: {"file": "0. Danh muc.A-Template", "name": "Bảng kê hồ sơ-trên 50 triệu"}
+    """
     try:
-        return list_templates(option=option)
+        from kisorlib.dataset import DataSet             # type: ignore
+        from kisorlib.utils import _str                  # type: ignore
+
+        stems = list_templates(option=option)
+        cfg = load_config()
+        ds = DataSet(cfg)
+
+        wf_map: Dict[str, str] = {}
+        try:
+            ws_rows = ds.query("SELECT * FROM Workflow")
+        except Exception:
+            ws_rows = []
+
+        for r in ws_rows:
+            r_opt = _str(r.get("Option"))
+            if r_opt and r_opt != option:
+                continue
+            f_val = _str(r.get("File"))
+            n_val = _str(r.get("Name"))
+            if f_val and n_val:
+                f_stem = Path(f_val).stem if f_val.lower().endswith(".docx") else f_val
+                # Ưu tiên dòng khớp đúng Option
+                if r_opt == option or f_stem.lower() not in wf_map:
+                    wf_map[f_stem.lower()] = n_val
+
+        return [
+            {"file": stem, "name": wf_map.get(stem.lower()) or stem}
+            for stem in stems
+        ]
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 
@@ -415,11 +487,43 @@ def get_job_status(job_id: str, log_offset: int = Query(0, description="Bỏ qua
         status=job.status,
         created_at=job.created_at,
         finished_at=job.finished_at,
+        total_count=job.total_count,
+        completed_count=job.completed_count,
         log_count=len(job.log),
         log=log_slice,
         result=job.result,
         error=job.error,
     )
+
+
+@app.post("/jobs/{job_id}/cancel", tags=["jobs"])
+def cancel_job(job_id: str):
+    """
+    Yêu cầu hủy job đang chạy/đang chờ (dừng giữa các template).
+    - 404 nếu job không tồn tại
+    - 409 nếu job đã kết thúc (done/failed)
+    - 200 nếu đang pending/running hoặc đã cancelled (idempotent)
+    """
+    with _store_lock:
+        job = _job_store.get(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail=f"Job '{job_id}' không tồn tại")
+        if job.status in (JobStatus.DONE, JobStatus.FAILED):
+            raise HTTPException(
+                status_code=409,
+                detail=f"Không thể hủy job đã kết thúc (status={job.status})",
+            )
+        ev = _cancel_events.get(job_id)
+        if ev is not None:
+            ev.set()
+        if job.status == JobStatus.PENDING:
+            job.status = JobStatus.CANCELLED
+            job.finished_at = datetime.now().isoformat()
+        return {
+            "job_id": job_id,
+            "status": job.status,
+            "cancelling": True,
+        }
 
 
 @app.get("/jobs/{job_id}/files", tags=["jobs"])
@@ -492,6 +596,115 @@ def list_jobs(limit: int = Query(20, le=100)):
         }
         for j in jobs
     ]
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Project Config (.env) — chỉ cho phép gọi từ localhost
+# ──────────────────────────────────────────────────────────────────────────────
+
+_ENV_PATH = Path(__file__).resolve().parent / ".env"
+
+
+class ProjectConfigPayload(BaseModel):
+    project_path:    str
+    data_folder:     str = "1. Data"
+    template_folder: str = "2. Templates"
+    file_folder:     str = "3. Files"
+
+
+def _validate_subfolder_name(name: str, field_name: str) -> str:
+    cleaned = name.strip()
+    if not cleaned:
+        raise HTTPException(status_code=400, detail=f"{field_name} không được để trống")
+    if ".." in cleaned or "/" in cleaned or "\\" in cleaned:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{field_name} không hợp lệ (không được chứa '..', '/' hoặc '\\')",
+        )
+    return cleaned
+
+
+@app.get("/config", response_model=ProjectConfigPayload, tags=["config"])
+def get_project_config():
+    """Đọc cấu hình thư mục dự án hiện tại từ .env / AppConfig."""
+    try:
+        from dotenv import load_dotenv
+        if _ENV_PATH.exists():
+            load_dotenv(dotenv_path=_ENV_PATH, override=True)
+        cfg = load_config()
+        return ProjectConfigPayload(
+            project_path=cfg.ProjectPath,
+            data_folder=cfg.DataFolder,
+            template_folder=cfg.TemplateFolder,
+            file_folder=cfg.FileFolder,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.put("/config", response_model=ProjectConfigPayload, tags=["config"])
+def update_project_config(body: ProjectConfigPayload, request: Request):
+    """
+    Cập nhật PROJECT_PATH, DATA_FOLDER, TEMPLATE_FOLDER, FILE_FOLDER vào file .env.
+    Chỉ cho phép gọi từ loopback (127.0.0.1 / ::1). Có backup & rollback nếu load_config() lỗi.
+    """
+    client_host = request.client.host if request.client else ""
+    if client_host not in ("127.0.0.1", "::1", "localhost", "testclient"):
+        raise HTTPException(
+            status_code=403,
+            detail="Chỉ cho phép cập nhật cấu hình từ localhost (127.0.0.1)",
+        )
+
+    proj_str = body.project_path.strip()
+    if not proj_str or not Path(proj_str).is_dir():
+        raise HTTPException(
+            status_code=400,
+            detail=f"Thư mục dự án không tồn tại: '{proj_str}'",
+        )
+
+    data_folder     = _validate_subfolder_name(body.data_folder, "DATA_FOLDER")
+    template_folder = _validate_subfolder_name(body.template_folder, "TEMPLATE_FOLDER")
+    file_folder     = _validate_subfolder_name(body.file_folder, "FILE_FOLDER")
+
+    from dotenv import load_dotenv, set_key
+
+    env_existed = _ENV_PATH.exists()
+    old_content = _ENV_PATH.read_text(encoding="utf-8") if env_existed else None
+
+    try:
+        if not env_existed:
+            _ENV_PATH.write_text("", encoding="utf-8")
+
+        env_file = str(_ENV_PATH)
+        set_key(env_file, "PROJECT_PATH", proj_str, quote_mode="never")
+        set_key(env_file, "DATA_FOLDER", data_folder, quote_mode="never")
+        set_key(env_file, "TEMPLATE_FOLDER", template_folder, quote_mode="never")
+        set_key(env_file, "FILE_FOLDER", file_folder, quote_mode="never")
+
+        load_dotenv(dotenv_path=_ENV_PATH, override=True)
+        cfg = load_config()
+        return ProjectConfigPayload(
+            project_path=cfg.ProjectPath,
+            data_folder=cfg.DataFolder,
+            template_folder=cfg.TemplateFolder,
+            file_folder=cfg.FileFolder,
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        # Rollback .env cũ nếu load_config() thất bại
+        try:
+            if old_content is not None:
+                _ENV_PATH.write_text(old_content, encoding="utf-8")
+            elif _ENV_PATH.exists():
+                _ENV_PATH.unlink()
+            load_dotenv(dotenv_path=_ENV_PATH, override=True)
+        except Exception:
+            pass
+        raise HTTPException(
+            status_code=500,
+            detail=f"Lỗi cập nhật .env (đã khôi phục bản cũ): {exc}",
+        )
 
 
 # ──────────────────────────────────────────────────────────────────────────────

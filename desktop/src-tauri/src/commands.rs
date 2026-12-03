@@ -1,6 +1,7 @@
 use crate::errors::AppError;
 use crate::kisordoc::{
-    self, KisorGenerateRequest, KisorJobCreated, KisorOption, KisorPackage,
+    self, KisorGenerateRequest, KisorJobCreated, KisorOption, KisorPackage, KisorProjectConfig,
+    KisorTemplate,
 };
 use crate::models::AppConfig;
 use crate::state::AppState;
@@ -10,6 +11,14 @@ use tauri::State;
 #[tauri::command]
 pub async fn kisor_health(state: State<'_, AppState>) -> Result<serde_json::Value, AppError> {
     let url = state.get_config().kisor_api_url;
+    kisordoc::health_check(&state.http_client, &url).await
+}
+
+#[tauri::command]
+pub async fn kisor_health_with_url(
+    url: String,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, AppError> {
     kisordoc::health_check(&state.http_client, &url).await
 }
 
@@ -32,7 +41,7 @@ pub async fn kisor_get_packages(
 pub async fn kisor_get_templates(
     option: String,
     state: State<'_, AppState>,
-) -> Result<Vec<String>, AppError> {
+) -> Result<Vec<KisorTemplate>, AppError> {
     let url = state.get_config().kisor_api_url;
     kisordoc::get_templates(&state.http_client, &url, &option).await
 }
@@ -75,15 +84,46 @@ pub async fn kisor_delete_job(
 }
 
 #[tauri::command]
+pub async fn kisor_cancel_job(
+    job_id: String,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, AppError> {
+    let url = state.get_config().kisor_api_url;
+    kisordoc::cancel_job(&state.http_client, &url, &job_id).await
+}
+
+#[tauri::command]
+pub async fn kisor_get_project_config(
+    state: State<'_, AppState>,
+) -> Result<KisorProjectConfig, AppError> {
+    let url = state.get_config().kisor_api_url;
+    kisordoc::get_project_config(&state.http_client, &url).await
+}
+
+#[tauri::command]
+pub async fn kisor_save_project_config(
+    config: KisorProjectConfig,
+    state: State<'_, AppState>,
+) -> Result<KisorProjectConfig, AppError> {
+    let url = state.get_config().kisor_api_url;
+    kisordoc::save_project_config(&state.http_client, &url, &config).await
+}
+
+#[tauri::command]
 pub async fn kisor_download_job_zip(
     job_id: String,
     dest_path: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<String, AppError> {
     let cfg = state.get_config();
+    let out_dir = if cfg.output_dir.trim().is_empty() {
+        AppConfig::default().output_dir
+    } else {
+        cfg.output_dir
+    };
     let target = match dest_path {
         Some(p) if !p.trim().is_empty() => PathBuf::from(p),
-        _ => PathBuf::from(&cfg.output_dir)
+        _ => PathBuf::from(&out_dir)
             .join(format!("kisordoc_{}.zip", &job_id[..job_id.len().min(8)])),
     };
     kisordoc::download_job_zip(&state.http_client, &cfg.kisor_api_url, &job_id, &target).await

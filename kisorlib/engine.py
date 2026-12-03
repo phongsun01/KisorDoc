@@ -52,6 +52,7 @@ class GenerateRequest(BaseModel):
 @dataclass
 class GenerateResult:
     success:          bool
+    cancelled:        bool = False
     files:            List = field(default_factory=list)   # List[FileResult]
     total:            int  = 0
     succeeded:        int  = 0
@@ -179,6 +180,7 @@ def _build_context_for_request(ds, req: GenerateRequest, cfg, cb: ProgressCallba
 def generate_documents(
     request:     GenerateRequest,
     on_progress: ProgressCallback = None,
+    cancel_event                  = None,
 ) -> GenerateResult:
     from datetime import datetime as _dt
     from .app_helpers import make_nested_dict
@@ -279,8 +281,13 @@ def generate_documents(
 
     # on_progress adapter: engine log chuẩn
     def _engine_progress(event: dict):
-        _emit(cb, event.get("level", "info"), event.get("message", ""),
-              **{k: v for k, v in event.items() if k not in ("level", "message")})
+        extra = {k: v for k, v in event.items() if k not in ("level", "message")}
+        if "progress_step" in extra:
+            extra["progress_step"] = skipped + int(extra["progress_step"])
+            extra["progress_total"] = total
+        _emit(cb, event.get("level", "info"), event.get("message", ""), **extra)
+
+    _emit(cb, LEVEL_INFO, f"Tiến độ: 0/{total}", progress_step=skipped, progress_total=total)
 
     # Gọi core generate_many — cùng pipeline với batch
     file_results = generate_many(
@@ -296,19 +303,22 @@ def generate_documents(
         max_retries             = getattr(cfg, "FileMaxRetries", 3),   # FIX CFG-01
         retry_delay             = getattr(cfg, "FileRetryDelay", 2.0), # FIX CFG-01
         on_progress             = _engine_progress,
+        cancel_event            = cancel_event,
     )
 
+    was_cancelled = bool(cancel_event is not None and cancel_event.is_set())
     all_results = skipped_results + file_results
     succeeded   = sum(1 for r in all_results if r.success)
     failed      = sum(1 for r in all_results if not r.success and r.error != "Template file không tồn tại")
     duration    = time.monotonic() - t_start
 
-    _emit(cb, LEVEL_SUCCESS if failed == 0 else LEVEL_WARNING,
-          f"═══ Xong: {succeeded}/{total} OK, {failed} lỗi, {skipped} bỏ qua "
+    _emit(cb, LEVEL_WARNING if was_cancelled else (LEVEL_SUCCESS if failed == 0 else LEVEL_WARNING),
+          f"═══ {'Đã hủy' if was_cancelled else 'Xong'}: {succeeded}/{total} OK, {failed} lỗi, {skipped} bỏ qua "
           f"— {duration:.1f}s ═══")
 
     return GenerateResult(
-        success          = (failed == 0),
+        success          = (failed == 0 and not was_cancelled),
+        cancelled        = was_cancelled,
         files            = all_results,
         total            = total,
         succeeded        = succeeded,
