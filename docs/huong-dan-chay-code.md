@@ -186,3 +186,49 @@ python migrate_text_to_placeholders.py \
      --case-insensitive
    ```
    *Hệ thống sẽ tự động tạo file backup dạng `*.bak.docx` kèm theo mã thời gian (timestamp) trước khi thực hiện ghi đè dữ liệu.*
+
+---
+
+## 5. Hướng dẫn chạy Giao diện Desktop Rust (Tauri v2)
+
+Ngoài giao diện Web Gradio mặc định, dự án có thêm ứng dụng Desktop xây dựng bằng **Rust (Tauri v2) + React/TypeScript** nằm trong thư mục `desktop/`. Giao diện này kết nối trực tiếp với FastAPI của KisorDoc và giữ nguyên phần quản lý tài khoản, kiểm tra phiên (Browser/Cookie) và Proxy của **Muse.ai**.
+
+### Bước 5.1: Yêu cầu môi trường
+* **Rust & Cargo:** Phiên bản mới (kiểm tra bằng `rustc --version` và `cargo --version`).
+* **Node.js & npm:** Node.js 18+ (kiểm tra bằng `node --version` và `npm --version`).
+* **KisorDoc FastAPI Backend:** Cần chạy song song để giao diện Desktop gọi API sinh văn bản.
+
+### Bước 5.2: Khởi động Backend Python (FastAPI)
+.venv\Scripts\Activate.ps1
+
+Mở terminal thứ nhất tại thư mục gốc `D:\Antigravity\KisorDoc` (đã kích hoạt `.venv`) và chạy:
+```powershell
+python runner.py
+```
+Hoặc nếu chỉ cần chạy riêng FastAPI (không mở Gradio):
+```powershell
+uvicorn api:app --host 0.0.0.0 --port 8000
+```
+
+### Bước 5.3: Cài đặt và chạy Desktop UI (`desktop/`)
+Mở terminal thứ hai, di chuyển vào thư mục `desktop/` và chạy:
+```powershell
+cd D:\Antigravity\KisorDoc\desktop
+npm install
+npm run tauri dev
+```
+*Lần chạy đầu tiên Cargo sẽ biên dịch các crate Rust nên có thể mất vài phút; các lần sau sẽ mở ngay lập tức.*
+
+### Bước 5.4: Build file thực thi / bộ cài (Tùy chọn)
+Để đóng gói ứng dụng Desktop thành file `.exe` / installer phát hành:
+```powershell
+cd D:\Antigravity\KisorDoc\desktop
+npm run tauri build
+```
+
+### Bước 5.5: Các tab chức năng trên Desktop UI
+* **Sinh văn bản:** Chọn Quy trình (`Option`), lọc/chọn Gói dữ liệu, chọn các file Template và chạy **Kiểm tra (Dry-run)** hoặc **Chạy Sinh Văn Bản**.
+* **Log & Kết quả:** Theo dõi log xử lý theo thời gian thực, mở nhanh thư mục đầu ra hoặc tải file ZIP kết quả.
+* **Tài khoản Muse:** Quản lý danh sách tài khoản Muse.ai, kiểm tra phiên đăng nhập qua Chrome Profile (sidecar `sidecar-muse/runner.mjs`) hoặc qua Cookie (`hatch_sess`, `hatch_native_auth_device`, ...).
+* **Proxy:** Thêm, kiểm tra tốc độ/IP và gán Proxy cho trình duyệt kiểm tra phiên Muse.
+* **Cài đặt:** Cấu hình địa chỉ `KisorDoc FastAPI URL` (mặc định `http://127.0.0.1:8000`), thư mục lưu ZIP và đường dẫn Chrome Profile.

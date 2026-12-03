@@ -1,7 +1,16 @@
 .venv/
 __pycache__/
 *.pyc
+.pytest_cache/
 .env
 .env.bak
 *.tmp
 *.bak
+reports/
+scratch/
+
+# Desktop (Tauri v2 + Vite + Rust)
+desktop/node_modules/
+desktop/dist/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/

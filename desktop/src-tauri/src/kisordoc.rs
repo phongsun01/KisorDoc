@@ -1,0 +1,217 @@
+use crate::errors::AppError;
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KisorOption {
+    pub key: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KisorPackage {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KisorGenerateRequest {
+    pub option: String,
+    pub package_label: String,
+    pub templates: Vec<String>,
+    pub config_row_range: Option<String>,
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KisorJobCreated {
+    pub job_id: String,
+    pub status: String,
+    pub poll_url: String,
+}
+
+fn base_url(api_url: &str) -> String {
+    api_url.trim().trim_end_matches('/').to_string()
+}
+
+async fn handle_response<T: serde::de::DeserializeOwned>(
+    resp: reqwest::Response,
+) -> Result<T, AppError> {
+    let status = resp.status();
+    if !status.is_success() {
+        let text = resp.text().await.unwrap_or_default();
+        return Err(AppError::Other(format!(
+            "KisorDoc API lỗi HTTP {}: {}",
+            status.as_u16(),
+            text
+        )));
+    }
+    resp.json::<T>()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi đọc JSON từ KisorDoc API: {}", e)))
+}
+
+pub async fn health_check(
+    client: &reqwest::Client,
+    api_url: &str,
+) -> Result<serde_json::Value, AppError> {
+    let url = format!("{}/", base_url(api_url));
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Không kết nối được KisorDoc API ({}): {}", url, e)))?;
+    handle_response(resp).await
+}
+
+pub async fn get_options(
+    client: &reqwest::Client,
+    api_url: &str,
+) -> Result<Vec<KisorOption>, AppError> {
+    let url = format!("{}/options", base_url(api_url));
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi gọi /options: {}", e)))?;
+    handle_response(resp).await
+}
+
+pub async fn get_packages(
+    client: &reqwest::Client,
+    api_url: &str,
+    option: &str,
+) -> Result<Vec<KisorPackage>, AppError> {
+    let url = url::Url::parse_with_params(
+        &format!("{}/packages", base_url(api_url)),
+        &[("option", option)],
+    )
+    .map_err(|e| AppError::Other(format!("URL không hợp lệ: {}", e)))?;
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi gọi /packages: {}", e)))?;
+    handle_response(resp).await
+}
+
+pub async fn get_templates(
+    client: &reqwest::Client,
+    api_url: &str,
+    option: &str,
+) -> Result<Vec<String>, AppError> {
+    let url = url::Url::parse_with_params(
+        &format!("{}/templates", base_url(api_url)),
+        &[("option", option)],
+    )
+    .map_err(|e| AppError::Other(format!("URL không hợp lệ: {}", e)))?;
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi gọi /templates: {}", e)))?;
+    handle_response(resp).await
+}
+
+pub async fn create_generate_job(
+    client: &reqwest::Client,
+    api_url: &str,
+    req: &KisorGenerateRequest,
+) -> Result<KisorJobCreated, AppError> {
+    let url = format!("{}/generate", base_url(api_url));
+    let resp = client
+        .post(&url)
+        .json(req)
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi gọi POST /generate: {}", e)))?;
+    handle_response(resp).await
+}
+
+pub async fn get_job_status(
+    client: &reqwest::Client,
+    api_url: &str,
+    job_id: &str,
+    log_offset: usize,
+) -> Result<serde_json::Value, AppError> {
+    let offset_str = log_offset.to_string();
+    let url = url::Url::parse_with_params(
+        &format!("{}/jobs/{}", base_url(api_url), job_id),
+        &[("log_offset", offset_str.as_str())],
+    )
+    .map_err(|e| AppError::Other(format!("URL không hợp lệ: {}", e)))?;
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi gọi /jobs/{}: {}", job_id, e)))?;
+    handle_response(resp).await
+}
+
+pub async fn list_jobs(
+    client: &reqwest::Client,
+    api_url: &str,
+    limit: usize,
+) -> Result<serde_json::Value, AppError> {
+    let limit_str = limit.to_string();
+    let url = url::Url::parse_with_params(
+        &format!("{}/jobs", base_url(api_url)),
+        &[("limit", limit_str.as_str())],
+    )
+    .map_err(|e| AppError::Other(format!("URL không hợp lệ: {}", e)))?;
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi gọi /jobs: {}", e)))?;
+    handle_response(resp).await
+}
+
+pub async fn delete_job(
+    client: &reqwest::Client,
+    api_url: &str,
+    job_id: &str,
+) -> Result<serde_json::Value, AppError> {
+    let url = format!("{}/jobs/{}", base_url(api_url), job_id);
+    let resp = client
+        .delete(&url)
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi xóa job {}: {}", job_id, e)))?;
+    handle_response(resp).await
+}
+
+pub async fn download_job_zip(
+    client: &reqwest::Client,
+    api_url: &str,
+    job_id: &str,
+    dest_path: &Path,
+) -> Result<String, AppError> {
+    let url = format!("{}/jobs/{}/files", base_url(api_url), job_id);
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi tải ZIP job {}: {}", job_id, e)))?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        return Err(AppError::Other(format!(
+            "Tải ZIP thất bại (HTTP {}): {}",
+            status.as_u16(),
+            text
+        )));
+    }
+
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi đọc dữ liệu ZIP: {}", e)))?;
+
+    if let Some(parent) = dest_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(dest_path, &bytes)?;
+    Ok(dest_path.to_string_lossy().to_string())
+}
