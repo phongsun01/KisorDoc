@@ -242,6 +242,7 @@ class GenerateAPIRequest(BaseModel):
     package_label:    str            # label hiển thị, ví dụ "01. MS26-01 - Gói thầu XYZ"
     templates:        List[str]      # danh sách tên template (không extension)
     config_row_range: Optional[str] = None
+    group_name:       Optional[str] = None
     dry_run:          bool = False
     preserve_output:  bool = False
     # Tương lai: webhook_url để notify khi xong
@@ -283,6 +284,7 @@ def _resolve_package_id(option: str, package_label: str) -> str:
     from kisorlib.dataset import DataSet             # type: ignore
     from kisorlib.service import KisorService        # type: ignore
     from kisorlib.utils import (                     # type: ignore
+        _parse_repeat_key_id,
         _parse_repeat_sheet_config,
         resolve_sheet_query,
         safe_format,
@@ -294,7 +296,8 @@ def _resolve_package_id(option: str, package_label: str) -> str:
     svc = KisorService(cfg, ds)
     opt_config = svc.get_option_config(option)
 
-    key_id = opt_config.get("key_id", "ID") or "ID"
+    key_id_raw = opt_config.get("key_id", "ID") or "ID"
+    left_key, _ = _parse_repeat_key_id(key_id_raw)
     show_format = opt_config.get("show", cfg.DefaultShow)
     if "|" in show_format:
         show_format = show_format.split("|")[0].strip()
@@ -322,7 +325,7 @@ def _resolve_package_id(option: str, package_label: str) -> str:
     for row in rows:
         label = safe_format(show_format, row)
         if label == package_label:
-            return str(row.get(key_id, package_label)).strip()
+            return str(row.get(left_key, package_label)).strip()
 
     # Không tìm thấy → giả sử caller truyền thẳng ID
     return package_label
@@ -346,18 +349,20 @@ def health():
 def get_options():
     """
     Trả về danh sách option (quy trình) từ sheet Options.
-    Mỗi item có dạng: {"key": "Opt1", "label": "Opt1: Đấu thầu rộng rãi"}
+    Mỗi item có dạng: {"key": "Opt1", "label": "Opt1: ...", "type": ""}
     """
     try:
-        from kisorlib.config import load_config      # type: ignore
         from kisorlib.dataset import DataSet         # type: ignore
 
         cfg = load_config()
         ds = DataSet(cfg)
-        rows = ds.query("SELECT Key, Value FROM Options ORDER BY Key")
+        rows = ds.query("SELECT Key, Value, Type FROM Options ORDER BY Key")
         return [
-            {"key": str(r.get("Key", "")).strip(),
-             "label": f"{str(r.get('Key','')).strip()}: {str(r.get('Value','')).strip()}"}
+            {
+                "key": str(r.get("Key", "")).strip(),
+                "label": f"{str(r.get('Key','')).strip()}: {str(r.get('Value','')).strip()}",
+                "type": str(r.get("Type") or "").strip(),
+            }
             for r in rows
         ]
     except Exception as exc:
@@ -422,6 +427,58 @@ def get_templates(option: str = Query(..., description="Option key, ví dụ 'Op
         raise HTTPException(status_code=500, detail=str(exc))
 
 
+@app.get("/repeat-members", tags=["metadata"])
+def get_repeat_members(
+    option: str = Query(..., description="Option key có Type=Repeat, ví dụ 'Opt7'"),
+    package_label: str = Query("", description="Label gói thầu đang chọn"),
+    group: str = Query("", description="Tên nhóm lặp (Name trong Workflow)"),
+):
+    """
+    Trả về danh sách Nhóm lặp (groups) và Đối tượng lặp (members) cho Option có Type=Repeat,
+    giống logic của Gradio UI (app.py).
+    """
+    try:
+        from kisorlib.dataset import DataSet, _safe_table_name  # type: ignore
+        from kisorlib.service import KisorService    # type: ignore
+        from kisorlib.utils import _str              # type: ignore
+
+        cfg = load_config()
+        ds = DataSet(cfg)
+        for tbl in list(ds.table_names):
+            goc = _safe_table_name(f"{tbl}_Goc")
+            try:
+                ds.conn.execute(f'DROP TABLE IF EXISTS "{goc}"')
+                ds.conn.execute(f'CREATE TABLE "{goc}" AS SELECT * FROM "{tbl}"')
+            except Exception:
+                pass
+        svc = KisorService(cfg, ds)
+
+        opt_code = option.split(":")[0].strip() if ":" in option else option.strip()
+        group_choices: List[str] = []
+        if package_label.strip():
+            wf_filtered = svc.get_workflow_templates(option, package_label)
+            group_choices = [_str(r.get("Name")) for r in wf_filtered if _str(r.get("Name"))]
+
+        if not group_choices:
+            try:
+                wf_rows = ds.query("SELECT DISTINCT Name FROM Workflow WHERE Option = ?", (opt_code,))
+                group_choices = [_str(r.get("Name")) for r in wf_rows if _str(r.get("Name"))]
+            except Exception:
+                group_choices = []
+
+        active_group = group.strip() if group.strip() else (group_choices[0] if group_choices else "")
+        goi_thau_id = _resolve_package_id(option, package_label) if package_label.strip() else ""
+        members = svc.get_repeat_members(goi_thau_id, active_group, option) if goi_thau_id else []
+
+        return {
+            "groups": group_choices,
+            "active_group": active_group,
+            "members": members,
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
 @app.post("/generate", response_model=JobCreatedResponse, status_code=202, tags=["generate"])
 def create_generate_job(body: GenerateAPIRequest, background_tasks: BackgroundTasks):
     """
@@ -452,6 +509,7 @@ def create_generate_job(body: GenerateAPIRequest, background_tasks: BackgroundTa
             package_id=package_id,
             templates=body.templates,
             config_row_range=body.config_row_range,
+            group_name=body.group_name,
             dry_run=body.dry_run,
             preserve_output=body.preserve_output,
         )

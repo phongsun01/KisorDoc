@@ -6,6 +6,8 @@ use std::path::Path;
 pub struct KisorOption {
     pub key: String,
     pub label: String,
+    #[serde(default)]
+    pub r#type: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -26,9 +28,18 @@ pub struct KisorGenerateRequest {
     pub package_label: String,
     pub templates: Vec<String>,
     pub config_row_range: Option<String>,
+    #[serde(default)]
+    pub group_name: Option<String>,
     pub dry_run: bool,
     #[serde(default)]
     pub preserve_output: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KisorRepeatMembersResponse {
+    pub groups: Vec<String>,
+    pub active_group: String,
+    pub members: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -126,6 +137,30 @@ pub async fn get_templates(
         .send()
         .await
         .map_err(|e| AppError::Other(format!("Lỗi gọi /templates: {}", e)))?;
+    handle_response(resp).await
+}
+
+pub async fn get_repeat_members(
+    client: &reqwest::Client,
+    api_url: &str,
+    option: &str,
+    package_label: &str,
+    group: &str,
+) -> Result<KisorRepeatMembersResponse, AppError> {
+    let url = url::Url::parse_with_params(
+        &format!("{}/repeat-members", base_url(api_url)),
+        &[
+            ("option", option),
+            ("package_label", package_label),
+            ("group", group),
+        ],
+    )
+    .map_err(|e| AppError::Other(format!("URL không hợp lệ: {}", e)))?;
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi gọi /repeat-members: {}", e)))?;
     handle_response(resp).await
 }
 

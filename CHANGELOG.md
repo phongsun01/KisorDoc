@@ -1,5 +1,15 @@
 # Changelog
 
+## [5.4.1] - 2026-12-03
+
+### Fixed
+- **Hỗ trợ đầy đủ chế độ Repeat (`Opt7`) trên Desktop & API:**
+  - `GET /options` trả thêm `type`; thêm `GET /repeat-members` nạp danh sách **Nhóm lặp** và **Đối tượng lặp** giống Gradio (`app.py`).
+  - Sửa `_resolve_package_id()` trong `api.py` tách `left_key` bằng `_parse_repeat_key_id()` khi `KeyId` có dạng `GoiThau_ID | CCCD`.
+  - Bổ sung `_generate_repeat_documents()` trong `kisorlib/engine.py` lọc đúng dòng theo `left_key` và truyền đầy đủ biến `extra` (`HoTen`, `Ho_va_ten`, `right_key`).
+- **Sửa nút đóng cửa sổ (`X`) trên Tauri Desktop:** Chuyển sang dùng hộp thoại bất đồng bộ `ask()` của `@tauri-apps/plugin-dialog` trong `onCloseRequested` và bổ sung quyền `core:window:allow-close` / `core:window:allow-destroy`.
+- **Cập nhật tài liệu:** Làm rõ lệnh khởi chạy backend (`python api.py` / `python runner.py`) và các tính năng mới trong `docs/huong-dan-chay-code.md`.
+
 ## [5.4.0] - 2026-12-03
 
 ### Added

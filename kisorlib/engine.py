@@ -32,6 +32,7 @@ class GenerateRequest(BaseModel):
     templates:        List[str]
     output_dir:       Optional[str] = None
     config_row_range: Optional[str] = None
+    group_name:       Optional[str] = None
     dry_run:          bool          = False
     preserve_output:  bool          = False
 
@@ -189,6 +190,7 @@ def generate_documents(
     from .dataset import DataSet
     from .file_utils import copy_templates_to_output
     from .generator import FileResult, generate_many
+    from .service import KisorService
 
     t_start = time.monotonic()
     cb      = on_progress
@@ -211,6 +213,20 @@ def generate_documents(
     except Exception as exc:
         _emit(cb, LEVEL_ERROR, f"Lỗi DataSet: {exc}")
         return GenerateResult(success=False, error=str(exc))
+
+    svc = KisorService(cfg, ds)
+    opt_config = svc.get_option_config(request.option)
+    if opt_config.get("type") == "Repeat":
+        return _generate_repeat_documents(
+            request=request,
+            cfg=cfg,
+            ds=ds,
+            svc=svc,
+            opt_config=opt_config,
+            cb=cb,
+            t_start=t_start,
+            cancel_event=cancel_event,
+        )
 
     # Build context qua generator.build_context (cùng logic với batch)
     flat_ctx, selected_pkg, key_id, left_key = _build_context_for_request(ds, request, cfg, cb)
@@ -329,6 +345,195 @@ def generate_documents(
         failed           = failed,
         skipped          = skipped,
         duration_seconds = round(duration, 2),
+    )
+
+
+def _generate_repeat_documents(
+    *,
+    request:      GenerateRequest,
+    cfg,
+    ds,
+    svc,
+    opt_config:   dict,
+    cb:           ProgressCallback,
+    t_start:      float,
+    cancel_event = None,
+) -> GenerateResult:
+    """
+    Xử lý sinh tài liệu cho Option có Type == 'Repeat' (ví dụ Opt7: Tổ chuyên gia / Tổ thẩm định).
+    request.templates chứa danh sách tên đối tượng lặp (members) đã chọn.
+    request.group_name là tên Nhóm lặp (tương ứng cột Name trong sheet Workflow).
+    """
+    from datetime import datetime as _dt
+    import re as _re
+    from .app_helpers import make_nested_dict
+    from .dataset import _safe_table_name
+    from .generator import FileResult, build_context, generate_one_repeat
+    from .utils import _parse_repeat_key_id, _str, clean_config_key, resolve_sheet_query
+
+    # Đảm bảo các bảng *_Goc tồn tại cho register_temporary_tcgttd
+    for tbl in list(ds.table_names):
+        goc = _safe_table_name(f"{tbl}_Goc")
+        try:
+            ds.conn.execute(f'DROP TABLE IF EXISTS "{goc}"')
+            ds.conn.execute(f'CREATE TABLE "{goc}" AS SELECT * FROM "{tbl}"')
+        except Exception:
+            pass
+
+    templates_dir = cfg.template_path
+    output_dir    = Path(request.output_dir) if request.output_dir else cfg.output_path
+    data_dir      = cfg.data_path
+
+    if not request.dry_run:
+        try:
+            if request.preserve_output:
+                output_dir.mkdir(parents=True, exist_ok=True)
+            else:
+                _prepare_output_dir(output_dir, cb)
+        except Exception as exc:
+            _emit(cb, LEVEL_ERROR, f"Lỗi output dir: {exc}")
+            return GenerateResult(success=False, error=str(exc))
+
+    opt_code = request.option.split(":")[0].strip() if ":" in request.option else request.option.strip()
+    group_name = (request.group_name or "").strip()
+
+    # Tìm file template tương ứng nhóm lặp trong Workflow
+    wf_file = ""
+    try:
+        wf_rows = ds.query("SELECT * FROM Workflow WHERE Option = ?", (opt_code,))
+        for r in wf_rows:
+            if not group_name or _str(r.get("Name")) == group_name:
+                wf_file = _str(r.get("File"))
+                if not group_name:
+                    group_name = _str(r.get("Name"))
+                break
+    except Exception:
+        wf_rows = []
+
+    tpl_path = _find_template_file(templates_dir, request.option, wf_file) if wf_file else None
+    if tpl_path is None:
+        msg = f"Không tìm thấy template cho nhóm '{group_name or opt_code}' (File='{wf_file}')"
+        _emit(cb, LEVEL_ERROR, msg)
+        return GenerateResult(success=False, error=msg)
+
+    key_id = opt_config.get("key_id") or cfg.DefaultKeyId
+    left_key, right_key = _parse_repeat_key_id(key_id)
+    show_format_full = opt_config.get("show", "")
+    config_mappings = svc.get_config_for_option(request.option)
+
+    try:
+        tables_rows = ds.query("SELECT * FROM Tables")
+    except Exception:
+        tables_rows = []
+
+    xlsx_files = sorted(data_dir.glob("*.xlsx"))
+    danh_muc_file = next(
+        (f for f in xlsx_files if cfg.DanhMucFile.lower() in f.stem.lower()),
+        xlsx_files[0] if xlsx_files else None,
+    )
+
+    total = len(request.templates)
+    results: list[FileResult] = []
+    _emit(cb, LEVEL_INFO, f"Tiến độ: 0/{total}", progress_step=0, progress_total=total)
+
+    for step, member_name in enumerate(request.templates, start=1):
+        if cancel_event is not None and cancel_event.is_set():
+            _emit(cb, LEVEL_WARNING, f"Đã hủy job theo yêu cầu (dừng trước '{member_name}')", cancelled=True)
+            break
+
+        _emit(cb, LEVEL_INFO, f"[{step}/{total}] {member_name}", step=step, total=total, template=member_name)
+
+        ok = svc.register_temporary_tcgttd(
+            request.package_id, [member_name], group_name, key_id, request.option
+        )
+        if not ok:
+            _emit(cb, LEVEL_WARNING, f"Bỏ qua '{member_name}': không tìm thấy trong bảng dữ liệu")
+            results.append(FileResult(template_name=member_name, success=False, error="Không tìm thấy thành viên"))
+            _emit(cb, LEVEL_INFO, f"Xong [{step}/{total}]: {member_name}", progress_step=step, progress_total=total)
+            continue
+
+        sql = resolve_sheet_query(opt_config.get("sheet", cfg.DataSheet))
+        try:
+            joined_rows = ds.query(sql)
+        except Exception:
+            joined_rows = []
+
+        if not joined_rows:
+            _emit(cb, LEVEL_ERROR, f"Không join được dữ liệu cho '{member_name}'")
+            results.append(FileResult(template_name=member_name, success=False, error="Lỗi join dữ liệu Repeat"))
+            _emit(cb, LEVEL_INFO, f"Xong [{step}/{total}]: {member_name}", progress_step=step, progress_total=total)
+            continue
+
+        member_pkg_row = next(
+            (r for r in joined_rows if _str(r.get(left_key)) == request.package_id),
+            joined_rows[0],
+        )
+
+        member_col = right_key
+        if "|" in show_format_full:
+            right_format = show_format_full.split("|", 1)[1]
+            matches = _re.findall(r"\{([^}]+)\}", right_format)
+            if matches:
+                member_col = matches[0].strip()
+        member_val = _str(member_pkg_row.get(member_col, member_name))
+        clean_member_k = clean_config_key(member_col)
+
+        extra = {
+            right_key: _str(member_pkg_row.get(right_key, "")),
+            clean_member_k: member_val,
+            "HoTen": member_val,
+            "Ho_va_ten": member_val,
+        }
+        flat_ctx = build_context(member_pkg_row, config_mappings, extra=extra)
+        nested_ctx = make_nested_dict(flat_ctx)
+        nested_ctx["now"] = _dt.now()
+
+        if request.dry_run:
+            _emit(cb, LEVEL_SUCCESS, f"[Dry-run] {member_name} → OK ({len(flat_ctx)} keys)")
+            results.append(FileResult(template_name=member_name, success=True))
+        else:
+            def _repeat_progress(ev: dict):
+                _emit(cb, ev.get("level", "info"), ev.get("message", ""))
+
+            res = generate_one_repeat(
+                template_path=tpl_path,
+                template_name=tpl_path.stem,
+                member_name=member_name,
+                nested_context=nested_ctx,
+                cfg=cfg,
+                goi_thau_id=request.package_id,
+                tables_rows=tables_rows,
+                danh_muc_file=danh_muc_file,
+                key_id=left_key,
+                max_retries=getattr(cfg, "FileMaxRetries", 3),
+                retry_delay=getattr(cfg, "FileRetryDelay", 2.0),
+                on_progress=_repeat_progress,
+            )
+            res.template_name = member_name
+            results.append(res)
+
+        _emit(cb, LEVEL_INFO, f"Xong [{step}/{total}]: {member_name}", progress_step=step, progress_total=total)
+
+    was_cancelled = bool(cancel_event is not None and cancel_event.is_set())
+    succeeded = sum(1 for r in results if r.success)
+    failed = sum(1 for r in results if not r.success)
+    duration = time.monotonic() - t_start
+
+    _emit(
+        cb,
+        LEVEL_WARNING if was_cancelled else (LEVEL_SUCCESS if failed == 0 else LEVEL_WARNING),
+        f"═══ {'Đã hủy' if was_cancelled else 'Xong'}: {succeeded}/{total} OK, {failed} lỗi — {duration:.1f}s ═══",
+    )
+
+    return GenerateResult(
+        success=(failed == 0 and not was_cancelled),
+        cancelled=was_cancelled,
+        files=results,
+        total=total,
+        succeeded=succeeded,
+        failed=failed,
+        skipped=0,
+        duration_seconds=round(duration, 2),
     )
 
 

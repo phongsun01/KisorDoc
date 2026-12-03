@@ -1,7 +1,7 @@
 use crate::errors::AppError;
 use crate::kisordoc::{
     self, KisorGenerateRequest, KisorJobCreated, KisorOption, KisorPackage, KisorProjectConfig,
-    KisorTemplate,
+    KisorRepeatMembersResponse, KisorTemplate,
 };
 use crate::models::AppConfig;
 use crate::state::AppState;
@@ -44,6 +44,24 @@ pub async fn kisor_get_templates(
 ) -> Result<Vec<KisorTemplate>, AppError> {
     let url = state.get_config().kisor_api_url;
     kisordoc::get_templates(&state.http_client, &url, &option).await
+}
+
+#[tauri::command]
+pub async fn kisor_get_repeat_members(
+    option: String,
+    package_label: String,
+    group: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<KisorRepeatMembersResponse, AppError> {
+    let url = state.get_config().kisor_api_url;
+    kisordoc::get_repeat_members(
+        &state.http_client,
+        &url,
+        &option,
+        &package_label,
+        group.as_deref().unwrap_or(""),
+    )
+    .await
 }
 
 #[tauri::command]

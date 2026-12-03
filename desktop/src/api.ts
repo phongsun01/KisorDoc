@@ -15,6 +15,7 @@ export interface KisorProjectConfig {
 export interface KisorOption {
   key: string;
   label: string;
+  type?: string;
 }
 
 export interface KisorPackage {
@@ -32,8 +33,15 @@ export interface KisorGenerateRequest {
   package_label: string;
   templates: string[];
   config_row_range?: string | null;
+  group_name?: string | null;
   dry_run: boolean;
   preserve_output?: boolean;
+}
+
+export interface KisorRepeatMembersResponse {
+  groups: string[];
+  active_group: string;
+  members: string[];
 }
 
 export interface KisorPlaceholderIssue {
@@ -97,6 +105,7 @@ export interface KisorJobStatus {
     package_id?: string;
     templates?: string[];
     config_row_range?: string | null;
+    group_name?: string | null;
     dry_run?: boolean;
   };
   result?: KisorJobResult | null;
@@ -126,6 +135,16 @@ export const api = {
     invoke<KisorPackage[]>("kisor_get_packages", { option }),
   kisorGetTemplates: (option: string) =>
     invoke<KisorTemplate[]>("kisor_get_templates", { option }),
+  kisorGetRepeatMembers: (
+    option: string,
+    packageLabel: string,
+    group?: string
+  ) =>
+    invoke<KisorRepeatMembersResponse>("kisor_get_repeat_members", {
+      option,
+      packageLabel,
+      group: group ?? null,
+    }),
   kisorGenerate: (request: KisorGenerateRequest) =>
     invoke<KisorJobCreated>("kisor_generate", { request }),
   kisorValidatePlaceholders: (request: KisorGenerateRequest) =>

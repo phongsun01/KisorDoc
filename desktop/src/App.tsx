@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { open as openDialog, ask } from "@tauri-apps/plugin-dialog";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   FileText,
@@ -116,6 +116,8 @@ function App() {
   const [selectedTemplates, setSelectedTemplates] = useState<string[]>([]);
   const [templateSearch, setTemplateSearch] = useState("");
   const [configRowRange, setConfigRowRange] = useState("");
+  const [repeatGroups, setRepeatGroups] = useState<string[]>([]);
+  const [selectedRepeatGroup, setSelectedRepeatGroup] = useState<string>("");
   const [loadingMeta, setLoadingMeta] = useState(false);
   const [validatingPlaceholders, setValidatingPlaceholders] = useState(false);
   const [placeholderReport, setPlaceholderReport] =
@@ -158,11 +160,12 @@ function App() {
 
   const hasUnsavedRef = useRef<boolean>(false);
   hasUnsavedRef.current = hasUnsavedDesktopChanges || hasUnsavedProjectChanges;
+  const forceCloseRef = useRef<boolean>(false);
 
-  // Warn when closing app (Tauri native window close + browser beforeunload)
+  // Warn when closing app (Tauri native async ask + browser beforeunload)
   useEffect(() => {
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
-      if (hasUnsavedRef.current) {
+      if (!forceCloseRef.current && hasUnsavedRef.current) {
         e.preventDefault();
         e.returnValue = "";
       }
@@ -171,14 +174,18 @@ function App() {
 
     let unlistenPromise: Promise<() => void> | null = null;
     try {
-      unlistenPromise = getCurrentWindow().onCloseRequested((event) => {
-        if (
-          hasUnsavedRef.current &&
-          !window.confirm(
-            "Bạn có thay đổi chưa lưu trong Cài đặt. Vẫn đóng ứng dụng?"
-          )
-        ) {
-          event.preventDefault();
+      unlistenPromise = getCurrentWindow().onCloseRequested(async (event) => {
+        if (forceCloseRef.current || !hasUnsavedRef.current) {
+          return;
+        }
+        event.preventDefault();
+        const confirmed = await ask(
+          "Bạn có thay đổi chưa lưu trong Cài đặt. Vẫn đóng ứng dụng?",
+          { title: "Xác nhận đóng", kind: "warning" }
+        );
+        if (confirmed) {
+          forceCloseRef.current = true;
+          await getCurrentWindow().close();
         }
       });
     } catch {
@@ -239,31 +246,50 @@ function App() {
     }
   };
 
+  const isRepeatOption =
+    (options.find((o) => o.key === selectedOption)?.type || "").toLowerCase() ===
+    "repeat";
+
   useEffect(() => {
     if (!selectedOption) {
       setPackages([]);
       setSelectedPackage("");
       setTemplates([]);
       setSelectedTemplates([]);
+      setRepeatGroups([]);
+      setSelectedRepeatGroup("");
       return;
     }
     const loadOptionData = async () => {
       setLoadingMeta(true);
+      setPlaceholderReport(null);
       try {
-        const [pkgs, tpls] = await Promise.all([
-          api.kisorGetPackages(selectedOption),
-          api.kisorGetTemplates(selectedOption),
-        ]);
+        const pkgs = await api.kisorGetPackages(selectedOption);
         setPackages(pkgs);
-        setSelectedPackage(pkgs.length > 0 ? pkgs[0].label : "");
-        setTemplates(
-          tpls.filter(
-            (t) =>
-              !t.file.toLowerCase().includes(".bak") &&
-              !t.file.startsWith("~$")
-          )
-        );
-        setSelectedTemplates([]);
+        const firstPkg = pkgs.length > 0 ? pkgs[0].label : "";
+        setSelectedPackage(firstPkg);
+
+        const optType =
+          (options.find((o) => o.key === selectedOption)?.type || "").toLowerCase();
+        if (optType === "repeat") {
+          const rep = await api.kisorGetRepeatMembers(selectedOption, firstPkg, "");
+          setRepeatGroups(rep.groups);
+          setSelectedRepeatGroup(rep.active_group);
+          setTemplates(rep.members.map((m) => ({ file: m, name: m })));
+          setSelectedTemplates([]);
+        } else {
+          setRepeatGroups([]);
+          setSelectedRepeatGroup("");
+          const tpls = await api.kisorGetTemplates(selectedOption);
+          setTemplates(
+            tpls.filter(
+              (t) =>
+                !t.file.toLowerCase().includes(".bak") &&
+                !t.file.startsWith("~$")
+            )
+          );
+          setSelectedTemplates([]);
+        }
       } catch (e: any) {
         addToast("error", `Lỗi tải dữ liệu cho ${selectedOption}: ${e}`);
       } finally {
@@ -272,6 +298,28 @@ function App() {
     };
     loadOptionData();
   }, [selectedOption]);
+
+  const reloadRepeatMembers = async (pkgLabel: string, groupName: string) => {
+    if (!selectedOption || !isRepeatOption) return;
+    setLoadingMeta(true);
+    try {
+      const rep = await api.kisorGetRepeatMembers(
+        selectedOption,
+        pkgLabel,
+        groupName
+      );
+      setRepeatGroups(rep.groups);
+      if (rep.active_group !== groupName) {
+        setSelectedRepeatGroup(rep.active_group);
+      }
+      setTemplates(rep.members.map((m) => ({ file: m, name: m })));
+      setSelectedTemplates([]);
+    } catch (e: any) {
+      addToast("error", `Lỗi tải đối tượng lặp: ${e}`);
+    } finally {
+      setLoadingMeta(false);
+    }
+  };
 
   // Smart auto-scroll when near bottom
   const handleLogScroll = () => {
@@ -354,6 +402,7 @@ function App() {
         package_label: selectedPackage,
         templates: selectedTemplates,
         config_row_range: configRowRange.trim() || null,
+        group_name: isRepeatOption ? selectedRepeatGroup : null,
         dry_run: dryRun,
         preserve_output: false,
       });
@@ -442,6 +491,9 @@ function App() {
         templates: failedList,
         config_row_range:
           activeJob.request?.config_row_range ?? (configRowRange.trim() || null),
+        group_name:
+          activeJob.request?.group_name ??
+          (isRepeatOption ? selectedRepeatGroup : null),
         dry_run: false,
         preserve_output: true,
       });
@@ -792,7 +844,13 @@ function App() {
                       className="text-input package-select-box"
                       size={8}
                       value={selectedPackage}
-                      onChange={(e) => setSelectedPackage(e.target.value)}
+                      onChange={(e) => {
+                        const nextPkg = e.target.value;
+                        setSelectedPackage(nextPkg);
+                        if (isRepeatOption) {
+                          reloadRepeatMembers(nextPkg, selectedRepeatGroup);
+                        }
+                      }}
                     >
                       {filteredPackages.map((pkg, idx) => (
                         <option key={`${pkg.id}_${idx}`} value={pkg.label}>
@@ -801,6 +859,30 @@ function App() {
                       ))}
                     </select>
                   </div>
+
+                  {isRepeatOption && (
+                    <div className="form-group" style={{ marginTop: "14px" }}>
+                      <label>Chọn Nhóm lặp ({repeatGroups.length})</label>
+                      <select
+                        className="text-input"
+                        value={selectedRepeatGroup}
+                        onChange={(e) => {
+                          const nextGrp = e.target.value;
+                          setSelectedRepeatGroup(nextGrp);
+                          reloadRepeatMembers(selectedPackage, nextGrp);
+                        }}
+                      >
+                        {repeatGroups.length === 0 && (
+                          <option value="">-- Không có nhóm lặp --</option>
+                        )}
+                        {repeatGroups.map((g) => (
+                          <option key={g} value={g}>
+                            {g}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
 
                   <div className="form-group" style={{ marginTop: "14px" }}>
                     <label>Phân vùng dòng Config (tùy chọn, VD: 2-97)</label>
@@ -826,7 +908,9 @@ function App() {
                     }}
                   >
                     <h3 style={{ margin: 0 }}>
-                      2. Chọn Template ({selectedTemplates.length}/{templates.length})
+                      {isRepeatOption
+                        ? `2. Chọn Đối tượng lặp (${selectedTemplates.length}/${templates.length} người)`
+                        : `2. Chọn Template (${selectedTemplates.length}/${templates.length})`}
                     </h3>
                     <div style={{ display: "flex", gap: "8px" }}>
                       <button
@@ -914,16 +998,18 @@ function App() {
                   </div>
 
                   <div style={{ display: "flex", gap: "10px", marginTop: "16px", flexWrap: "wrap" }}>
-                    <button
-                      className="secondary-btn"
-                      style={{ flex: 1, justifyContent: "center" }}
-                      onClick={handleValidatePlaceholders}
-                      disabled={validatingPlaceholders || selectedTemplates.length === 0}
-                      title="Quét các biến {{...}} trong template và đối chiếu với dữ liệu Excel"
-                    >
-                      <Search size={16} />
-                      {validatingPlaceholders ? "Đang quét..." : "Quét Placeholder"}
-                    </button>
+                    {!isRepeatOption && (
+                      <button
+                        className="secondary-btn"
+                        style={{ flex: 1, justifyContent: "center" }}
+                        onClick={handleValidatePlaceholders}
+                        disabled={validatingPlaceholders || selectedTemplates.length === 0}
+                        title="Quét các biến {{...}} trong template và đối chiếu với dữ liệu Excel"
+                      >
+                        <Search size={16} />
+                        {validatingPlaceholders ? "Đang quét..." : "Quét Placeholder"}
+                      </button>
+                    )}
                     <button
                       className="secondary-btn"
                       style={{ flex: 1, justifyContent: "center" }}

@@ -191,28 +191,35 @@ python migrate_text_to_placeholders.py \
 
 ## 5. Hướng dẫn chạy Giao diện Desktop Rust (Tauri v2)
 
-Ngoài giao diện Web Gradio mặc định, dự án có thêm ứng dụng Desktop xây dựng bằng **Rust (Tauri v2) + React/TypeScript** nằm trong thư mục `desktop/`. Giao diện này kết nối trực tiếp với FastAPI của KisorDoc và giữ nguyên phần quản lý tài khoản, kiểm tra phiên (Browser/Cookie) và Proxy của **Muse.ai**.
+Ngoài giao diện Web Gradio mặc định, dự án có thêm ứng dụng Desktop xây dựng bằng **Rust (Tauri v2) + React/TypeScript** nằm trong thư mục `desktop/`, kết nối trực tiếp với FastAPI của KisorDoc.
 
 ### Bước 5.1: Yêu cầu môi trường
 * **Rust & Cargo:** Phiên bản mới (kiểm tra bằng `rustc --version` và `cargo --version`).
 * **Node.js & npm:** Node.js 18+ (kiểm tra bằng `node --version` và `npm --version`).
-* **KisorDoc FastAPI Backend:** Cần chạy song song để giao diện Desktop gọi API sinh văn bản.
+* **KisorDoc FastAPI Backend:** Cần khởi động trước ở một terminal riêng để giao diện Desktop gọi API sinh văn bản.
 
-### Bước 5.2: Khởi động Backend Python (FastAPI)
+### Bước 5.2: Khởi động Backend Python (chọn 1 trong 2 lệnh)
+Mở terminal thứ nhất tại thư mục gốc `D:\Antigravity\KisorDoc` và kích hoạt môi trường ảo:
+```powershell
 cd D:\Antigravity\KisorDoc
 .venv\Scripts\Activate.ps1
+```
 
-Mở terminal thứ nhất tại thư mục gốc `D:\Antigravity\KisorDoc` (đã kích hoạt `.venv`) và chạy:
-```powershell
-python runner.py
-```
-Hoặc nếu chỉ cần chạy riêng FastAPI (không mở Gradio):
-```powershell
-uvicorn api:app --host 127.0.0.1 --port 8000
-```
+Sau đó chạy **1 trong 2 lệnh** sau (không chạy đồng thời cả hai vì dùng chung cổng `8000`):
+* **Cách 1 — Chỉ chạy FastAPI (khuyên dùng nếu chỉ dùng Desktop UI):**
+  ```powershell
+  python api.py
+  ```
+  *(Hoặc `uvicorn api:app --host 127.0.0.1 --port 8000`)*
+* **Cách 2 — Chạy song song cả Gradio Web UI (`7864`) + FastAPI (`8000`):**
+  ```powershell
+  python runner.py
+  ```
+
+> **Lưu ý bảo mật mạng nội bộ:** Mặc định cả `api.py` và `runner.py` chỉ lắng nghe trên `127.0.0.1` (chỉ máy bạn truy cập được). Chỉ mở sang `0.0.0.0` (`uvicorn api:app --host 0.0.0.0 --port 8000` hoặc đặt biến môi trường `API_HOST=0.0.0.0`) khi bạn chủ ý muốn máy khác trong LAN gọi vào API.
 
 ### Bước 5.3: Cài đặt và chạy Desktop UI (`desktop/`)
-Mở terminal thứ hai, di chuyển vào thư mục `desktop/` và chạy:
+Sau khi Backend đã chạy ở terminal thứ nhất, mở terminal thứ hai, di chuyển vào thư mục `desktop/` và chạy:
 ```powershell
 cd D:\Antigravity\KisorDoc\desktop
 npm install
@@ -228,8 +235,8 @@ npm run tauri build
 ```
 
 ### Bước 5.5: Các tab chức năng trên Desktop UI
-* **Sinh văn bản:** Chọn Quy trình (`Option`), lọc/chọn Gói dữ liệu, chọn các file Template và chạy **Kiểm tra (Dry-run)** hoặc **Chạy Sinh Văn Bản**.
-* **Log & Kết quả:** Theo dõi log xử lý theo thời gian thực, mở nhanh thư mục đầu ra hoặc tải file ZIP kết quả.
-* **Tài khoản Muse:** Quản lý danh sách tài khoản Muse.ai, kiểm tra phiên đăng nhập qua Chrome Profile (sidecar `sidecar-muse/runner.mjs`) hoặc qua Cookie (`hatch_sess`, `hatch_native_auth_device`, ...).
-* **Proxy:** Thêm, kiểm tra tốc độ/IP và gán Proxy cho trình duyệt kiểm tra phiên Muse.
-* **Cài đặt:** Cấu hình địa chỉ `KisorDoc FastAPI URL` (mặc định `http://127.0.0.1:8000`), thư mục lưu ZIP và đường dẫn Chrome Profile.
+* **Sinh văn bản:** Chọn Quy trình (`Option`), lọc/chọn Gói dữ liệu (hiển thị theo cột `Show`), chọn các file Template (hiển thị theo cột `Name` trong sheet `Workflow`), chạy **Quét Placeholder** (kiểm tra biến thiếu/trống trong Excel trước khi sinh), **Kiểm tra (Dry-run)** hoặc **Chạy Sinh Văn Bản**.
+* **Log & Kết quả:** Theo dõi thanh tiến trình `Đã xử lý: x / tổng template`, nút **Hủy job** (dừng giữa các template), bảng **Kết quả từng file** (có nút **Mở file** Word và mở **Thư mục**), log tô màu theo mức độ, nút **Chạy lại chỉ file lỗi** (giữ nguyên các file đã xong), tải file ZIP (hỗ trợ cả job `done` và `cancelled` có file) và xem lịch sử job.
+* **Cài đặt:** Tách riêng 2 phần cấu hình:
+  1. **Cấu hình Ứng dụng Desktop (`settings.json`):** Địa chỉ `KisorDoc FastAPI URL` (có nút `Dùng mặc định`, tự thêm `http://`, kiểm tra kết nối trực tiếp) và thư mục lưu file ZIP khi bấm tải về (mặc định `Documents\KisorDoc_Outputs`).
+  2. **Cấu hình Thư mục Dự án (`.env` Backend):** Chỉnh `PROJECT_PATH`, `DATA_FOLDER`, `TEMPLATE_FOLDER`, `FILE_FOLDER` (chỉ cho phép gọi từ `127.0.0.1`, kiểm tra tồn tại thư mục con và tự động tải lại danh sách khi lưu).

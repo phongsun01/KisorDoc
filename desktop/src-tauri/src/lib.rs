@@ -46,6 +46,7 @@ pub fn run() {
             kisor_get_options,
             kisor_get_packages,
             kisor_get_templates,
+            kisor_get_repeat_members,
             kisor_generate,
             kisor_validate_placeholders,
             kisor_get_job,
