@@ -682,6 +682,7 @@ def list_jobs(limit: int = Query(20, le=100)):
             "option":      j.request.get("option", ""),
             "package_id":  j.request.get("package_id", ""),
             "templates":   j.request.get("templates", []),
+            "has_files":   bool(j.result and j.result.get("output_paths")),
         }
         for j in jobs
     ]
@@ -692,6 +693,15 @@ def list_jobs(limit: int = Query(20, le=100)):
 # ──────────────────────────────────────────────────────────────────────────────
 
 _ENV_PATH = Path(__file__).resolve().parent / ".env"
+
+
+def _require_loopback(request: Request) -> None:
+    client_host = request.client.host if request.client else ""
+    if client_host not in ("127.0.0.1", "::1", "localhost", "testclient"):
+        raise HTTPException(
+            status_code=403,
+            detail="Chỉ cho phép truy cập cấu hình từ localhost (127.0.0.1)",
+        )
 
 
 class ProjectConfigPayload(BaseModel):
@@ -714,8 +724,9 @@ def _validate_subfolder_name(name: str, field_name: str) -> str:
 
 
 @app.get("/config", response_model=ProjectConfigPayload, tags=["config"])
-def get_project_config():
-    """Đọc cấu hình thư mục dự án hiện tại từ .env / AppConfig."""
+def get_project_config(request: Request):
+    """Đọc cấu hình thư mục dự án hiện tại từ .env / AppConfig (chỉ loopback)."""
+    _require_loopback(request)
     try:
         from dotenv import load_dotenv
         if _ENV_PATH.exists():
@@ -737,12 +748,7 @@ def update_project_config(body: ProjectConfigPayload, request: Request):
     Cập nhật PROJECT_PATH, DATA_FOLDER, TEMPLATE_FOLDER, FILE_FOLDER vào file .env.
     Chỉ cho phép gọi từ loopback (127.0.0.1 / ::1). Có backup & rollback nếu load_config() lỗi.
     """
-    client_host = request.client.host if request.client else ""
-    if client_host not in ("127.0.0.1", "::1", "localhost", "testclient"):
-        raise HTTPException(
-            status_code=403,
-            detail="Chỉ cho phép cập nhật cấu hình từ localhost (127.0.0.1)",
-        )
+    _require_loopback(request)
 
     proj_str = body.project_path.strip()
     proj_path = Path(proj_str)

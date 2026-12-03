@@ -800,8 +800,8 @@ function App() {
                 >
                   <strong>Không kết nối được KisorDoc API ({config.kisor_api_url})</strong>
                   <p style={{ marginTop: "6px", fontSize: "13px" }}>
-                    Hãy chạy <code>python runner.py</code> hoặc{" "}
-                    <code>uvicorn api:app --host 0.0.0.0 --port 8000</code> ở thư mục gốc
+                    Hãy chạy <code>python api.py</code> (hoặc{" "}
+                    <code>uvicorn api:app --host 127.0.0.1 --port 8000</code>) ở thư mục gốc
                     KisorDoc rồi bấm "Kết nối API".
                   </p>
                 </div>
@@ -1355,7 +1355,8 @@ function App() {
                             Xem log
                           </button>
                           {(job.status === "done" ||
-                            job.status === "cancelled") && (
+                            job.status === "cancelled") &&
+                            job.has_files && (
                             <button
                               className="secondary-btn sm-btn"
                               onClick={() => handleDownloadZip(job.job_id)}

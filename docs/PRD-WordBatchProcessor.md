@@ -1158,19 +1158,30 @@ Cho phép trong file Word tự động chọn hiển thị các đoạn văn b�
 
 **Các phương án giải pháp đề xuất (Đang chờ quyết định):**
 
-1. **Phương án 1: Dùng trực tiếp thẻ điều kiện Jinja2 trong file Word (`{% if %}` / `{% elif %}` / `{% else %}`)**
-   - *Cú pháp mẫu trong Word:*
-     ```jinja2
-     {% if GoiThau_HTDT == 'DTRR' %}
-     Đấu thầu rộng rãi trong nước qua mạng. Đấu thầu rộng rãi trong nước phù hợp với quy định tại Điều 21 Luật đấu thầu. Thực hiện đấu thầu qua mạng phù hợp với quy định tại Thông tư số 79/2025/TT-BTC.
-     {% elif GoiThau_HTDT == 'CGTTRG' %}
-     Chào giá trực tuyến rút gọn. Gói thầu mua sắm hàng hóa có giá không quá 02 tỷ đồng nên áp dụng theo hình thức chào giá trực tuyến rút gọn, phù hợp với quy định tại khoản 3 Điều 99 Nghị định số 214/2025/NĐ-CP. Thực hiện đấu thầu qua mạng phù hợp với Thông tư số 79/2025/TT-BTC ngày 04/8/2025.
-     {% else %}
-     (Nội dung mặc định)
-     {% endif %}
-     ```
-   - *Ưu điểm:* Người dùng có thể sửa đổi nội dung trực tiếp trên Word, giữ trọn vẹn định dạng phong phú (in đậm, in nghiêng, ngắt đoạn riêng cho từng trường hợp).
-   - *Nhược điểm:* File mẫu Word có thêm các thẻ code logic.
+1. **Phương án 1: Dùng trực tiếp thẻ điều kiện Jinja2 trong file Word (`{%p if %}` / `{% if %}` / `{% elif %}` / `{% else %}` / `{% endif %}`)**
+   - *Nguyên lý hoạt động:* `docxtpl` đã sử dụng sẵn Jinja2 để render file `.docx` (`kisorlib/merger.py`), nên có thể dùng trực tiếp thẻ điều kiện mà không cần cơ chế parser riêng.
+   - *Phân biệt 2 dạng thẻ trong `docxtpl`:*
+     1. **Điều kiện theo đoạn văn (Paragraph-level — khuyên dùng):** Dùng tiền tố `{%p ... %}` đặt trên các dòng riêng biệt. Khi render, `docxtpl` sẽ xóa hẳn dòng chứa thẻ `{%p if ... %}`, `{%p else %}`, `{%p endif %}` để **không để lại dòng trắng thừa** trong Word, đồng thời giữ nguyên 100% định dạng (in đậm, in nghiêng, bullet, lùi đầu dòng, nhiều đoạn văn liên tiếp) của nhánh được chọn.
+        ```jinja2
+        {%p if GoiThau_HTDT == 'DTRR' %}
+        Đấu thầu rộng rãi trong nước qua mạng. Đấu thầu rộng rãi trong nước phù hợp với quy định tại Điều 21 Luật đấu thầu. Thực hiện đấu thầu qua mạng phù hợp với quy định tại Thông tư số 79/2025/TT-BTC.
+        {%p elif GoiThau_HTDT == 'CGTTRG' %}
+        Chào giá trực tuyến rút gọn. Gói thầu mua sắm hàng hóa có giá không quá 02 tỷ đồng nên áp dụng theo hình thức chào giá trực tuyến rút gọn, phù hợp với quy định tại khoản 3 Điều 99 Nghị định số 214/2025/NĐ-CP. Thực hiện đấu thầu qua mạng phù hợp với Thông tư số 79/2025/TT-BTC ngày 04/8/2025.
+        {%p else %}
+        (Nội dung mặc định)
+        {%p endif %}
+        ```
+     2. **Điều kiện trong cùng 1 dòng/câu (Inline):** Dùng `{% if ... %}...{% else %}...{% endif %}` khi chỉ muốn thay đổi vài cụm từ nằm giữa một câu văn đang có sẵn.
+     3. **Điều kiện trong bảng Word (Table row):** Dùng `{%tr if ... %}` ... `{%tr endif %}` nếu muốn ẩn/hiện cả một hàng trong bảng Word tùy theo dữ liệu.
+   - *Chuẩn hóa dữ liệu & xử lý biên (Edge cases):*
+     - Giá trị từ Excel có thể có khoảng trắng thừa hoặc `None`: nên so sánh an toàn dạng `(GoiThau_HTDT or '')|trim|upper == 'DTRR'` hoặc chuẩn hóa `.strip()` ngay khi build context.
+     - Hỗ trợ kết hợp nhiều điều kiện (`and`, `or`, `in`): ví dụ `{%p if GoiThau_HTDT in ['DTRR', 'CHCT'] and GiaGoiThau|float > 500000000 %}`.
+     - Khi gõ thẻ trong Word, tránh copy-paste dấu nháy cong (`‘’` / `“”`) từ Word AutoCorrect; phải dùng dấu nháy thẳng (`'` hoặc `"`), nếu không Jinja2 sẽ báo `TemplateSyntaxError`.
+     - `validate_placeholders` (`POST /validate-placeholders`) dùng `doc.get_undeclared_template_variables(jinja_env=jenv)` đã tự động nhận diện được cả biến nằm trong `{% if ... %}` / `{%p if ... %}` để kiểm tra thiếu/trống trước khi chạy.
+   - *Rủi ro & giải pháp phòng tránh:*
+     - Word hay tách 1 thẻ `{%p if ... %}` thành nhiều `<w:r>` XML runs khi người dùng sửa một phần chữ giữa chừng → hướng dẫn bật/dùng tính năng **Kiểm tra (Dry-run)** hoặc **Quét Placeholder** trước khi chạy thật để bắt lỗi cú pháp Jinja2 sớm.
+   - *Ưu điểm:* Người dùng soạn thảo trực tiếp trên Word, giữ trọn vẹn định dạng phong phú (in đậm, in nghiêng, ngắt đoạn, bảng biểu riêng cho từng trường hợp) mà không cần sửa code Python khi thay đổi câu chữ văn bản quy phạm.
+   - *Nhược điểm:* File mẫu Word có thêm các thẻ logic `{%p ... %}`; cần cẩn thận dấu nháy thẳng khi nhập liệu.
 
 2. **Phương án 2: Sử dụng Custom Filter trong Jinja2 (`| htdt_text`)**
    - *Cú pháp mẫu trong Word:* `{{ GoiThau_HTDT | htdt_text }}`

@@ -466,8 +466,14 @@ def _generate_repeat_documents(
 
         member_pkg_row = next(
             (r for r in joined_rows if _str(r.get(left_key)) == request.package_id),
-            joined_rows[0],
+            None,
         )
+        if member_pkg_row is None:
+            err_msg = f"Không tìm thấy dữ liệu cho gói này ('{request.package_id}')"
+            _emit(cb, LEVEL_ERROR, err_msg)
+            results.append(FileResult(template_name=member_name, success=False, error="Không tìm thấy dữ liệu cho gói này"))
+            _emit(cb, LEVEL_INFO, f"Xong [{step}/{total}]: {member_name}", progress_step=step, progress_total=total)
+            continue
 
         member_col = right_key
         if "|" in show_format_full:

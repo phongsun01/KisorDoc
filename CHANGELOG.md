@@ -1,5 +1,15 @@
 # Changelog
 
+## [5.4.2] - 2026-12-03
+
+### Fixed
+- **Repeat mode (`kisorlib/engine.py`):** Trong `_generate_repeat_documents()`, khi không tìm thấy dòng dữ liệu khớp `left_key == request.package_id`, báo lỗi `"Không tìm thấy dữ liệu cho gói này"` thay vì fallback nhầm sang dòng đầu tiên `joined_rows[0]`.
+- **Bảo mật & UI (`api.py`, `desktop/`):**
+  - Chặn `GET /config` chỉ cho `localhost` (`_require_loopback`) giống `PUT /config`.
+  - `GET /jobs` trả thêm `has_files`; ẩn nút `ZIP` ở dòng lịch sử nếu job bị hủy nhưng chưa có file đầu ra.
+  - Sửa hướng dẫn kết nối API trên UI từ `--host 0.0.0.0` sang `127.0.0.1:8000`.
+- **Tài liệu (`docs/PRD-WordBatchProcessor.md`):** Viết chi tiết Phương án 1 (thẻ điều kiện Jinja2 `{%p if %}` / `{% if %}` trong Word) tại mục 16.1.
+
 ## [5.4.1] - 2026-12-03
 
 ### Fixed

@@ -120,6 +120,7 @@ export interface KisorJobSummary {
   option: string;
   package_id: string;
   templates: string[];
+  has_files?: boolean;
 }
 
 export const api = {
