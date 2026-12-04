@@ -1175,7 +1175,7 @@ Cho phép trong file Word tự động chọn hiển thị các đoạn văn b�
      3. **Điều kiện trong bảng Word (Table row):** Dùng `{%tr if ... %}` ... `{%tr endif %}` nếu muốn ẩn/hiện cả một hàng trong bảng Word tùy theo dữ liệu.
    - *Chuẩn hóa dữ liệu & xử lý biên (Edge cases):*
      - Giá trị từ Excel có thể có khoảng trắng thừa hoặc `None`: nên so sánh an toàn dạng `(GoiThau_HTDT or '')|trim|upper == 'DTRR'` hoặc chuẩn hóa `.strip()` ngay khi build context.
-     - Hỗ trợ kết hợp nhiều điều kiện (`and`, `or`, `in`): ví dụ `{%p if GoiThau_HTDT in ['DTRR', 'CHCT'] and GiaGoiThau|float > 500000000 %}`.
+     - Hỗ trợ kết hợp nhiều điều kiện (`and`, `or`, `in`): ví dụ `{%p if GoiThau_HTDT in ['DTRR', 'CHCT'] and GiaGoiThau|float > 500000000 %}`. *(Lưu ý: `|float` chỉ chạy đúng khi cột giá trong Excel là **kiểu số thật**; nếu ô đang lưu dạng chuỗi có dấu chấm phân cách như `"2.521.105.560"`, `|float` sẽ gây lỗi render — cần định dạng cột Excel thành số hoặc dùng custom filter/biến số đã chuẩn hóa).*
      - Khi gõ thẻ trong Word, tránh copy-paste dấu nháy cong (`‘’` / `“”`) từ Word AutoCorrect; phải dùng dấu nháy thẳng (`'` hoặc `"`), nếu không Jinja2 sẽ báo `TemplateSyntaxError`.
      - `validate_placeholders` (`POST /validate-placeholders`) dùng `doc.get_undeclared_template_variables(jinja_env=jenv)` đã tự động nhận diện được cả biến nằm trong `{% if ... %}` / `{%p if ... %}` để kiểm tra thiếu/trống trước khi chạy.
    - *Rủi ro & giải pháp phòng tránh:*

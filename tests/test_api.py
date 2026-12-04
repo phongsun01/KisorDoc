@@ -263,3 +263,174 @@ def test_generate_documents_preserve_output_keeps_existing_files(tmp_path, monke
     assert res.success is True
     assert existing_ok.exists()
     assert existing_ok.read_text(encoding="utf-8") == "keep-me"
+
+
+def test_repeat_mode_errors_when_package_id_not_matched(tmp_path, monkeypatch):
+    from kisorlib.engine import generate_documents
+
+    (tmp_path / "1. Data").mkdir(parents=True)
+    opt_dir = tmp_path / "2. Templates" / "Opt7"
+    opt_dir.mkdir(parents=True)
+    (opt_dir / "CamKet.docx").write_text("dummy", encoding="utf-8")
+
+    cfg = AppConfig(ProjectPath=str(tmp_path))
+    monkeypatch.setattr("kisorlib.config.load_config", lambda: cfg)
+
+    class _FakeConn:
+        def execute(self, *_args, **_kwargs):
+            return None
+
+    class _FakeDS:
+        table_names = []
+        conn = _FakeConn()
+
+        def __init__(self, _cfg):
+            pass
+
+        def query(self, sql, *_args):
+            if "Workflow" in sql:
+                return [{"Option": "Opt7", "Name": "Nhom 1", "File": "CamKet"}]
+            # Trả về dòng của gói KHÁC ('OTHER-ID'), không khớp 'MISSING-ID'
+            return [{"GoiThau_ID": "OTHER-ID", "HoTen": "Nguyen Van A"}]
+
+    class _FakeSvc:
+        def __init__(self, _cfg, _ds):
+            pass
+
+        def get_option_config(self, _opt):
+            return {"type": "Repeat", "key_id": "GoiThau_ID | CCCD", "sheet": "GoiThau * TCGTTD @ GoiThau_ID"}
+
+        def get_config_for_option(self, _opt):
+            return []
+
+        def register_temporary_tcgttd(self, *_args):
+            return True
+
+    monkeypatch.setattr("kisorlib.dataset.DataSet", _FakeDS)
+    monkeypatch.setattr("kisorlib.service.KisorService", _FakeSvc)
+
+    req = GenerateRequest(
+        option="Opt7",
+        package_id="MISSING-ID",
+        templates=["Nguyen Van A"],
+        group_name="Nhom 1",
+        dry_run=True,
+    )
+    res = generate_documents(req)
+    assert res.success is False
+    assert res.failed == 1
+    assert res.files[0].error == "Không tìm thấy dữ liệu cho gói này"
+
+
+def test_get_config_blocks_non_loopback():
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    import pytest
+
+    fake_req = SimpleNamespace(client=SimpleNamespace(host="192.168.1.50"))
+    with pytest.raises(HTTPException) as exc:
+        api.get_project_config(fake_req)
+    assert exc.value.status_code == 403
+
+
+def test_list_jobs_has_files_flag(tmp_path):
+    f1 = tmp_path / "out.docx"
+    f1.write_bytes(b"docx")
+
+    req = GenerateRequest(option="Opt1", package_id="MS26-01", templates=["T1"])
+    job_empty = api._new_job(req)
+    job_with_file = api._new_job(req)
+    api._update_job(job_with_file.job_id, status=api.JobStatus.DONE, result={"output_paths": [str(f1)]})
+
+    listed = {j["job_id"]: j for j in client.get("/jobs?limit=20").json()}
+    assert listed[job_empty.job_id]["has_files"] is False
+    assert listed[job_with_file.job_id]["has_files"] is True
+
+    client.delete(f"/jobs/{job_empty.job_id}")
+    client.delete(f"/jobs/{job_with_file.job_id}")
+
+
+def test_validate_placeholders_dotted_and_rejects_repeat(tmp_path, monkeypatch):
+    from docx import Document
+
+    opt_dir = tmp_path / "2. Templates" / "Opt1"
+    opt_dir.mkdir(parents=True)
+    doc = Document()
+    doc.add_paragraph("Đơn vị: {{KHLCNT_TTr.Dvi}} | Thiếu con: {{KHLCNT_TTr.Missing}}")
+    doc.save(str(opt_dir / "T1.docx"))
+
+    cfg = AppConfig(ProjectPath=str(tmp_path))
+    monkeypatch.setattr("kisorlib.config.load_config", lambda: cfg)
+    monkeypatch.setattr("api.load_config", lambda: cfg)
+    monkeypatch.setattr("api._resolve_package_id", lambda opt, lbl: "MS26-01")
+    monkeypatch.setattr(
+        "kisorlib.engine._build_context_for_request",
+        lambda ds, req, c, cb: ({"KHLCNT_TTr.Dvi": "", "KHLCNT_TTr.Ok": "ABC"}, {}, "ID", "ID"),
+    )
+
+    class _FakeDS:
+        def __init__(self, _cfg):
+            pass
+
+        def query(self, _sql):
+            return []
+
+    class _NormalSvc:
+        def __init__(self, _cfg, _ds):
+            pass
+
+        def get_option_config(self, _opt):
+            return {"type": ""}
+
+    monkeypatch.setattr("kisorlib.dataset.DataSet", _FakeDS)
+    monkeypatch.setattr("kisorlib.service.KisorService", _NormalSvc)
+
+    r1 = client.post("/validate-placeholders", json={"option": "Opt1", "package_label": "MS26-01", "templates": ["T1"]})
+    assert r1.status_code == 200
+    d1 = r1.json()
+    assert d1["empty_by_template"] == [{"template": "T1", "vars": ["KHLCNT_TTr.Dvi"]}]
+    assert d1["missing_by_template"] == [{"template": "T1", "vars": ["KHLCNT_TTr.Missing"]}]
+
+    class _RepeatSvc(_NormalSvc):
+        def get_option_config(self, _opt):
+            return {"type": "Repeat"}
+
+    monkeypatch.setattr("kisorlib.service.KisorService", _RepeatSvc)
+    r2 = client.post("/validate-placeholders", json={"option": "Opt7", "package_label": "MS26-01", "templates": ["T1"]})
+    assert r2.status_code == 400
+
+
+def test_download_zip_missing_files_returns_404_and_retry_includes_existing(tmp_path):
+    import io
+    import zipfile
+
+    out_dir = tmp_path / "3. Files"
+    out_dir.mkdir(parents=True)
+    prev_ok = out_dir / "PrevOK.docx"
+    retried_ok = out_dir / "RetriedOK.docx"
+    prev_ok.write_bytes(b"prev")
+    retried_ok.write_bytes(b"retried")
+
+    # 1. File đã bị xóa khỏi đĩa -> 404 (không trả ZIP rỗng)
+    deleted_path = out_dir / "Deleted.docx"
+    req_del = GenerateRequest(option="Opt1", package_id="MS26-01", templates=["Deleted"])
+    j_del = api._new_job(req_del)
+    api._update_job(j_del.job_id, status=api.JobStatus.DONE, result={"output_paths": [str(deleted_path)]})
+    assert client.get(f"/jobs/{j_del.job_id}/files").status_code == 404
+    client.delete(f"/jobs/{j_del.job_id}")
+
+    # 2. Job chạy lại (preserve_output=True) gộp cả file đã xong trước đó trong output_dir
+    req_retry = GenerateRequest(
+        option="Opt1",
+        package_id="MS26-01",
+        templates=["RetriedOK"],
+        output_dir=str(out_dir),
+        preserve_output=True,
+    )
+    j_retry = api._new_job(req_retry)
+    api._update_job(j_retry.job_id, status=api.JobStatus.DONE, result={"output_paths": [str(retried_ok)]})
+    resp = client.get(f"/jobs/{j_retry.job_id}/files")
+    assert resp.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(resp.content), "r") as zf:
+        assert set(zf.namelist()) == {"PrevOK.docx", "RetriedOK.docx"}
+    client.delete(f"/jobs/{j_retry.job_id}")

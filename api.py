@@ -447,8 +447,7 @@ def get_repeat_members(
         for tbl in list(ds.table_names):
             goc = _safe_table_name(f"{tbl}_Goc")
             try:
-                ds.conn.execute(f'DROP TABLE IF EXISTS "{goc}"')
-                ds.conn.execute(f'CREATE TABLE "{goc}" AS SELECT * FROM "{tbl}"')
+                ds.conn.execute(f'CREATE TABLE IF NOT EXISTS "{goc}" AS SELECT * FROM "{tbl}"')
             except Exception:
                 pass
         svc = KisorService(cfg, ds)
@@ -628,24 +627,39 @@ def download_job_files(job_id: str):
             detail=f"Job chưa hoàn thành (status={job.status}). Chỉ download khi status=done hoặc cancelled."
         )
 
-    output_paths: List[str] = job.result.get("output_paths", []) if job.result else []
+    output_paths: List[str] = list(job.result.get("output_paths", [])) if job.result else []
+
+    # Nếu là job chạy lại (preserve_output=True), gộp thêm các file .docx đã xong trước đó trong thư mục output
+    if job.request.get("preserve_output"):
+        try:
+            out_dir = Path(job.request.get("output_dir") or load_config().output_path)
+            if out_dir.is_dir():
+                seen = {Path(p).resolve() for p in output_paths if p}
+                for f in sorted(out_dir.glob("*.docx")):
+                    if not f.name.startswith("~$") and f.resolve() not in seen:
+                        output_paths.append(str(f))
+                        seen.add(f.resolve())
+        except Exception:
+            pass
+
     if not output_paths:
         raise HTTPException(status_code=404, detail="Không có file output")
 
     # Build ZIP in memory
     buf = io.BytesIO()
-    missing = []
+    added_count = 0
     with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
         for path_str in output_paths:
             p = Path(path_str)
-            if p.exists():
+            if p.is_file():
                 zf.write(p, arcname=p.name)
-            else:
-                missing.append(p.name)
+                added_count += 1
 
-    if missing:
-        # Vẫn trả ZIP nhưng log cảnh báo
-        pass
+    if added_count == 0:
+        raise HTTPException(
+            status_code=404,
+            detail="Các file đầu ra không còn tồn tại trên đĩa",
+        )
 
     buf.seek(0)
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")

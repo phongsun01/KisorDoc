@@ -1356,7 +1356,7 @@ function App() {
                           </button>
                           {(job.status === "done" ||
                             job.status === "cancelled") &&
-                            job.has_files && (
+                            job.has_files !== false && (
                             <button
                               className="secondary-btn sm-btn"
                               onClick={() => handleDownloadZip(job.job_id)}

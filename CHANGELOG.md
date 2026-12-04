@@ -1,5 +1,16 @@
 # Changelog
 
+## [5.4.3] - 2026-12-04
+
+### Fixed
+- **Quét Placeholder (`kisorlib/engine.py`):** Hỗ trợ kiểm tra biến dạng dấu chấm (`{{KHLCNT_TTr.Dvi}}`) trong XML `.docx` và từ chối quy trình `Repeat` ở `POST /validate-placeholders` (`400`).
+- **Tải ZIP (`api.py`, `desktop/src/App.tsx`):**
+  - Trả `404` khi toàn bộ file đầu ra đã bị xóa khỏi đĩa (không trả ZIP rỗng).
+  - Gộp các file `.docx` đã xong trước đó trong thư mục output khi tải ZIP của job chạy lại (`preserve_output=true`).
+  - Dùng điều kiện `job.has_files !== false` trên Desktop để tương thích ngược với API 5.4.1.
+- **Repeat (`api.py`):** `GET /repeat-members` dùng `CREATE TABLE IF NOT EXISTS` cho bảng `*_Goc` thay vì `DROP TABLE` khi chỉ đọc.
+- **Tests & Docs:** Bổ sung 5 unit test trong `tests/test_api.py` (tổng 15 test pass) và ghi chú `|float` trong `docs/PRD-WordBatchProcessor.md`.
+
 ## [5.4.2] - 2026-12-03
 
 ### Fixed

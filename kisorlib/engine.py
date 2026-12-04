@@ -551,15 +551,24 @@ def validate_placeholders(request: GenerateRequest) -> dict:
     - unused_columns: các key/cột có dữ liệu trong Excel context nhưng không được dùng ở template nào
     """
     from datetime import datetime as _dt
+    import re as _re
+    import zipfile as _zipfile
+    import xml.etree.ElementTree as _ET
     import jinja2
     from docxtpl import DocxTemplate
     from .config import load_config
     from .dataset import DataSet
     from .generator import _make_jinja_env
     from .app_helpers import make_nested_dict
+    from .service import KisorService
 
     cfg = load_config()
     ds = DataSet(cfg)
+    svc = KisorService(cfg, ds)
+    opt_config = svc.get_option_config(request.option)
+    if opt_config.get("type") == "Repeat":
+        raise ValueError("Không hỗ trợ quét placeholder cho quy trình dạng Repeat")
+
     templates_dir = cfg.template_path
 
     flat_ctx, _, _, left_key = _build_context_for_request(ds, request, cfg, None)
@@ -606,6 +615,25 @@ def validate_placeholders(request: GenerateRequest) -> dict:
             })
             continue
 
+        # Quét thêm các biến dạng dấu chấm (VD: {{KHLCNT_TTr.Dvi}}) trong XML của docx
+        dotted_vars: set[str] = set()
+        try:
+            with _zipfile.ZipFile(str(tpl_path), "r") as zf:
+                for xml_name in zf.namelist():
+                    if xml_name.startswith("word/") and xml_name.endswith(".xml"):
+                        try:
+                            root_el = _ET.fromstring(zf.read(xml_name))
+                            plain_text = "".join(root_el.itertext())
+                            for m in _re.findall(
+                                r"\{\{\s*([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+)",
+                                plain_text,
+                            ):
+                                dotted_vars.add(m.strip())
+                        except Exception:
+                            continue
+        except Exception:
+            pass
+
         missing_vars: list[str] = []
         empty_vars: list[str] = []
 
@@ -617,8 +645,41 @@ def validate_placeholders(request: GenerateRequest) -> dict:
                 missing_vars.append(var)
             else:
                 val = nested_ctx.get(var)
-                if val is None or (isinstance(val, str) and val.strip() == ""):
+                if isinstance(val, dict):
+                    # Kiểm tra riêng từng nhánh con dạng chấm nếu có; nếu không có thì kiểm tra toàn dict
+                    has_non_empty_child = any(
+                        cv is not None and (not isinstance(cv, str) or cv.strip() != "")
+                        for cv in val.values()
+                    )
+                    if not has_non_empty_child and not any(
+                        dv.startswith(f"{var}.") for dv in dotted_vars
+                    ):
+                        empty_vars.append(var)
+                elif val is None or (isinstance(val, str) and val.strip() == ""):
                     empty_vars.append(var)
+
+        for dvar in sorted(dotted_vars):
+            used_root_vars.add(dvar)
+            root_name = dvar.split(".", 1)[0]
+            if root_name in table_placeholder_names or root_name == "now":
+                continue
+            if dvar in flat_ctx:
+                val = flat_ctx.get(dvar)
+                if val is None or (isinstance(val, str) and val.strip() == ""):
+                    empty_vars.append(dvar)
+            else:
+                cur: object = nested_ctx
+                found = True
+                for part in dvar.split("."):
+                    if isinstance(cur, dict) and part in cur:
+                        cur = cur[part]
+                    else:
+                        found = False
+                        break
+                if not found:
+                    missing_vars.append(dvar)
+                elif cur is None or (isinstance(cur, str) and cur.strip() == ""):
+                    empty_vars.append(dvar)
 
         if missing_vars:
             missing_by_template.append({"template": tpl_name, "vars": missing_vars})
