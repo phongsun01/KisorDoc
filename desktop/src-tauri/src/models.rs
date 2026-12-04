@@ -5,10 +5,16 @@ pub struct AppConfig {
     #[serde(default = "default_kisor_api_url")]
     pub kisor_api_url: String,
     pub output_dir: String,
+    #[serde(default = "default_theme")]
+    pub theme: String,
 }
 
 fn default_kisor_api_url() -> String {
     "http://127.0.0.1:8000".to_string()
+}
+
+fn default_theme() -> String {
+    "notion".to_string()
 }
 
 impl Default for AppConfig {
@@ -25,6 +31,7 @@ impl Default for AppConfig {
         Self {
             kisor_api_url: default_kisor_api_url(),
             output_dir: default_output,
+            theme: default_theme(),
         }
     }
 }

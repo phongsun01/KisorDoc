@@ -44,6 +44,9 @@ impl AppState {
         if normalized.kisor_api_url.trim().is_empty() {
             normalized.kisor_api_url = AppConfig::default().kisor_api_url;
         }
+        if normalized.theme.trim().is_empty() {
+            normalized.theme = AppConfig::default().theme;
+        }
         if let Some(parent) = self.config_path.parent() {
             std::fs::create_dir_all(parent)?;
         }

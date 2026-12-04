@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 export interface AppConfig {
   kisor_api_url: string;
   output_dir: string;
+  theme?: string;
 }
 
 export interface KisorProjectConfig {

@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.5.0] - 2026-12-04
+
+### Added
+- **Đa giao diện (Theme) cho Desktop (`desktop/`):** Thêm `Notion` (mặc định, từ `awesome-design-md`), `Linear` (tối tối giản) và `Classic`, đặt thành thẻ riêng ở cột phải tab **Cài đặt** và lưu vào `settings.json`.
+- **Nạp lại dữ liệu Excel (`desktop/`):** Nút **Nạp lại dữ liệu** ở góc trên phải đọc lại `Options`, `Packages`, `Templates` / `Repeat` từ các file `.xlsx` mới nhất trên đĩa mà vẫn giữ lựa chọn hiện tại.
+
 ## [5.4.3] - 2026-12-04
 
 ### Fixed

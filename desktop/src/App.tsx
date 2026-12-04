@@ -71,10 +71,12 @@ function App() {
   const [config, setConfig] = useState<AppConfig>({
     kisor_api_url: DEFAULT_API_URL,
     output_dir: "",
+    theme: "notion",
   });
   const [savedConfig, setSavedConfig] = useState<AppConfig>({
     kisor_api_url: DEFAULT_API_URL,
     output_dir: "",
+    theme: "notion",
   });
 
   // Project settings (.env)
@@ -138,7 +140,8 @@ function App() {
 
   const hasUnsavedDesktopChanges =
     config.kisor_api_url.trim() !== savedConfig.kisor_api_url.trim() ||
-    config.output_dir.trim() !== savedConfig.output_dir.trim();
+    config.output_dir.trim() !== savedConfig.output_dir.trim() ||
+    (config.theme || "notion") !== (savedConfig.theme || "notion");
 
   const hasUnsavedProjectChanges =
     projectConfig.project_path.trim() !== savedProjectConfig.project_path.trim() ||
@@ -224,23 +227,98 @@ function App() {
     }
   };
 
-  const refreshKisorApi = async (forceResetSelection = false) => {
+  const loadOptionData = async (
+    optKey: string,
+    optsList: KisorOption[] = options,
+    keepPackage?: string
+  ) => {
+    if (!optKey) {
+      setPackages([]);
+      setSelectedPackage("");
+      setTemplates([]);
+      setSelectedTemplates([]);
+      setRepeatGroups([]);
+      setSelectedRepeatGroup("");
+      return;
+    }
+    setLoadingMeta(true);
+    setPlaceholderReport(null);
+    try {
+      const pkgs = await api.kisorGetPackages(optKey);
+      setPackages(pkgs);
+      const nextPkg =
+        keepPackage && pkgs.some((p) => p.label === keepPackage)
+          ? keepPackage
+          : pkgs.length > 0
+          ? pkgs[0].label
+          : "";
+      setSelectedPackage(nextPkg);
+
+      const optType =
+        (optsList.find((o) => o.key === optKey)?.type || "").toLowerCase();
+      if (optType === "repeat") {
+        const rep = await api.kisorGetRepeatMembers(optKey, nextPkg, "");
+        setRepeatGroups(rep.groups);
+        setSelectedRepeatGroup(rep.active_group);
+        setTemplates(rep.members.map((m) => ({ file: m, name: m })));
+        setSelectedTemplates([]);
+      } else {
+        setRepeatGroups([]);
+        setSelectedRepeatGroup("");
+        const tpls = await api.kisorGetTemplates(optKey);
+        setTemplates(
+          tpls.filter(
+            (t) =>
+              !t.file.toLowerCase().includes(".bak") &&
+              !t.file.startsWith("~$")
+          )
+        );
+        setSelectedTemplates([]);
+      }
+    } catch (e: any) {
+      addToast("error", `Lỗi tải dữ liệu cho ${optKey}: ${e}`);
+    } finally {
+      setLoadingMeta(false);
+    }
+  };
+
+  const refreshKisorApi = async (
+    forceResetSelection = false,
+    notifySuccess = false
+  ) => {
     setCheckingApi(true);
     try {
       const health = await api.kisorHealth();
       setApiStatus({ ok: true, version: health.version });
       const opts = await api.kisorGetOptions();
       setOptions(opts);
-      if (forceResetSelection) {
-        setSelectedOption(opts.length > 0 ? opts[0].key : "");
-      } else if (opts.length > 0 && !selectedOption) {
-        setSelectedOption(opts[0].key);
+      const targetOpt = forceResetSelection
+        ? opts.length > 0
+          ? opts[0].key
+          : ""
+        : selectedOption && opts.some((o) => o.key === selectedOption)
+        ? selectedOption
+        : opts.length > 0
+        ? opts[0].key
+        : "";
+
+      if (targetOpt !== selectedOption) {
+        setSelectedOption(targetOpt);
+      } else if (targetOpt) {
+        await loadOptionData(targetOpt, opts, selectedPackage);
       }
+
       const jobs = await api.kisorListJobs(20);
       setJobsHistory(jobs);
       await loadProjectConfigFromApi();
+      if (notifySuccess) {
+        addToast("success", "Đã nạp lại dữ liệu mới từ Excel & API!");
+      }
     } catch (e: any) {
       setApiStatus({ ok: false, error: String(e) });
+      if (notifySuccess) {
+        addToast("error", `Không kết nối được API: ${e}`);
+      }
     } finally {
       setCheckingApi(false);
     }
@@ -251,52 +329,7 @@ function App() {
     "repeat";
 
   useEffect(() => {
-    if (!selectedOption) {
-      setPackages([]);
-      setSelectedPackage("");
-      setTemplates([]);
-      setSelectedTemplates([]);
-      setRepeatGroups([]);
-      setSelectedRepeatGroup("");
-      return;
-    }
-    const loadOptionData = async () => {
-      setLoadingMeta(true);
-      setPlaceholderReport(null);
-      try {
-        const pkgs = await api.kisorGetPackages(selectedOption);
-        setPackages(pkgs);
-        const firstPkg = pkgs.length > 0 ? pkgs[0].label : "";
-        setSelectedPackage(firstPkg);
-
-        const optType =
-          (options.find((o) => o.key === selectedOption)?.type || "").toLowerCase();
-        if (optType === "repeat") {
-          const rep = await api.kisorGetRepeatMembers(selectedOption, firstPkg, "");
-          setRepeatGroups(rep.groups);
-          setSelectedRepeatGroup(rep.active_group);
-          setTemplates(rep.members.map((m) => ({ file: m, name: m })));
-          setSelectedTemplates([]);
-        } else {
-          setRepeatGroups([]);
-          setSelectedRepeatGroup("");
-          const tpls = await api.kisorGetTemplates(selectedOption);
-          setTemplates(
-            tpls.filter(
-              (t) =>
-                !t.file.toLowerCase().includes(".bak") &&
-                !t.file.startsWith("~$")
-            )
-          );
-          setSelectedTemplates([]);
-        }
-      } catch (e: any) {
-        addToast("error", `Lỗi tải dữ liệu cho ${selectedOption}: ${e}`);
-      } finally {
-        setLoadingMeta(false);
-      }
-    };
-    loadOptionData();
+    loadOptionData(selectedOption, options);
   }, [selectedOption]);
 
   const reloadRepeatMembers = async (pkgLabel: string, groupName: string) => {
@@ -609,6 +642,7 @@ function App() {
       const toSave: AppConfig = {
         kisor_api_url: normalized,
         output_dir: config.output_dir.trim(),
+        theme: config.theme || "notion",
       };
       await api.saveSettings(toSave);
       const reloaded = await api.getSettings();
@@ -686,7 +720,7 @@ function App() {
       .map((f) => f.template_name) ?? [];
 
   return (
-    <div className="app-container">
+    <div className="app-container" data-theme={config.theme || "notion"}>
       <ToastContainer toasts={toasts} onDismiss={removeToast} />
 
       <aside className={`sidebar ${sidebarCollapsed ? "collapsed" : ""}`}>
@@ -777,11 +811,12 @@ function App() {
           <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
             <button
               className="secondary-btn"
-              onClick={() => refreshKisorApi(false)}
+              onClick={() => refreshKisorApi(false, true)}
               disabled={checkingApi}
+              title="Đọc lại toàn bộ dữ liệu Excel, danh sách gói thầu và template từ API"
             >
               <RotateCw size={15} className={checkingApi ? "spin" : ""} />
-              {checkingApi ? "Đang kết nối..." : "Kết nối API"}
+              {checkingApi ? "Đang nạp..." : "Nạp lại dữ liệu"}
             </button>
           </div>
         </header>
@@ -956,11 +991,8 @@ function App() {
                         return (
                           <label
                             key={tpl.file}
-                            className="template-row"
+                            className={`template-row ${checked ? "selected" : ""}`}
                             title={tpl.file}
-                            style={{
-                              backgroundColor: checked ? "#eff6ff" : "transparent",
-                            }}
                           >
                             <input
                               type="checkbox"
@@ -1381,206 +1413,255 @@ function App() {
           )}
 
           {activeTab === "settings" && (
-            <div style={{ display: "flex", flexDirection: "column", gap: "18px", maxWidth: "800px" }}>
-              {/* Card 1: Desktop settings.json */}
-              <div className="panel-card" style={{ marginBottom: 0 }}>
-                <div
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    marginBottom: "14px",
-                  }}
-                >
-                  <h3 style={{ margin: 0 }}>1. Cấu Hình Ứng Dụng Desktop (settings.json)</h3>
-                  {hasUnsavedDesktopChanges && (
-                    <span className="badge-unsaved">Chưa lưu</span>
-                  )}
-                </div>
-
-                <div className="form-group">
-                  <label>KisorDoc FastAPI URL</label>
-                  <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-                    <input
-                      type="text"
-                      className={`text-input ${apiUrlError ? "input-error" : ""}`}
-                      style={{ flex: 1, minWidth: "240px" }}
-                      value={config.kisor_api_url}
-                      onChange={(e) => {
-                        setUrlTestResult(null);
-                        setConfig((prev) => ({ ...prev, kisor_api_url: e.target.value }));
-                      }}
-                      onBlur={() => {
-                        const norm = normalizeApiUrl(config.kisor_api_url);
-                        if (norm && norm !== config.kisor_api_url) {
-                          setConfig((prev) => ({ ...prev, kisor_api_url: norm }));
-                        }
-                      }}
-                      placeholder={DEFAULT_API_URL}
-                    />
-                    <button
-                      type="button"
-                      className="secondary-btn"
-                      onClick={() => {
-                        setUrlTestResult(null);
-                        setConfig((prev) => ({ ...prev, kisor_api_url: DEFAULT_API_URL }));
-                      }}
-                    >
-                      Dùng mặc định
-                    </button>
-                    <button
-                      type="button"
-                      className="secondary-btn"
-                      onClick={handleTestConnectionInSettings}
-                      disabled={testingUrl || Boolean(apiUrlError)}
-                    >
-                      <Wifi size={15} />
-                      {testingUrl ? "Đang kiểm tra..." : "Kiểm tra kết nối"}
-                    </button>
-                  </div>
-                  {apiUrlError && <span className="field-error">{apiUrlError}</span>}
-                  {urlTestResult && (
-                    <div className={`conn-banner ${urlTestResult.ok ? "ok" : "err"}`}>
-                      {urlTestResult.ok ? <CheckCircle size={16} /> : <XCircle size={16} />}
-                      <span>{urlTestResult.message}</span>
-                    </div>
-                  )}
-                </div>
-
-                <div className="form-group" style={{ marginTop: "14px" }}>
-                  <label>Thư mục lưu file ZIP tải về</label>
-                  <div style={{ display: "flex", gap: "8px" }}>
-                    <input
-                      type="text"
-                      className="text-input"
-                      value={config.output_dir}
-                      onChange={(e) =>
-                        setConfig((prev) => ({ ...prev, output_dir: e.target.value }))
-                      }
-                    />
-                    <button
-                      type="button"
-                      className="secondary-btn"
-                      onClick={() => handlePickDirectory("zip")}
-                    >
-                      <FolderOpen size={15} /> Chọn
-                    </button>
-                  </div>
-                  <span className="field-hint">
-                    Chỉ dùng để lưu file <code>.zip</code> khi bấm "Tải ZIP Output" (không phải thư mục{" "}
-                    <code>3. Files</code> nơi KisorDoc sinh file Word). Nếu để trống sẽ tự lưu vào{" "}
-                    <code>Documents\KisorDoc_Outputs</code>.
-                  </span>
-                </div>
-
-                <div style={{ marginTop: "16px" }}>
-                  <button
-                    className="primary-btn"
-                    onClick={handleSaveDesktopSettings}
-                    disabled={!hasUnsavedDesktopChanges || Boolean(apiUrlError) || savingDesktop}
+            <div className="settings-grid">
+              <div className="settings-col">
+                {/* Card 1: Desktop settings.json */}
+                <div className="panel-card" style={{ marginBottom: 0 }}>
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      marginBottom: "14px",
+                    }}
                   >
-                    {savingDesktop ? "Đang lưu..." : "Lưu Cấu Hình Desktop"}
-                  </button>
+                    <h3 style={{ margin: 0 }}>1. Kết Nối & Lưu ZIP (settings.json)</h3>
+                    {hasUnsavedDesktopChanges && (
+                      <span className="badge-unsaved">Chưa lưu</span>
+                    )}
+                  </div>
+
+                  <div className="form-group">
+                    <label>KisorDoc FastAPI URL</label>
+                    <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                      <input
+                        type="text"
+                        className={`text-input ${apiUrlError ? "input-error" : ""}`}
+                        style={{ flex: 1, minWidth: "240px" }}
+                        value={config.kisor_api_url}
+                        onChange={(e) => {
+                          setUrlTestResult(null);
+                          setConfig((prev) => ({ ...prev, kisor_api_url: e.target.value }));
+                        }}
+                        onBlur={() => {
+                          const norm = normalizeApiUrl(config.kisor_api_url);
+                          if (norm && norm !== config.kisor_api_url) {
+                            setConfig((prev) => ({ ...prev, kisor_api_url: norm }));
+                          }
+                        }}
+                        placeholder={DEFAULT_API_URL}
+                      />
+                      <button
+                        type="button"
+                        className="secondary-btn"
+                        onClick={() => {
+                          setUrlTestResult(null);
+                          setConfig((prev) => ({ ...prev, kisor_api_url: DEFAULT_API_URL }));
+                        }}
+                      >
+                        Dùng mặc định
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary-btn"
+                        onClick={handleTestConnectionInSettings}
+                        disabled={testingUrl || Boolean(apiUrlError)}
+                      >
+                        <Wifi size={15} />
+                        {testingUrl ? "Đang kiểm tra..." : "Kiểm tra kết nối"}
+                      </button>
+                    </div>
+                    {apiUrlError && <span className="field-error">{apiUrlError}</span>}
+                    {urlTestResult && (
+                      <div className={`conn-banner ${urlTestResult.ok ? "ok" : "err"}`}>
+                        {urlTestResult.ok ? <CheckCircle size={16} /> : <XCircle size={16} />}
+                        <span>{urlTestResult.message}</span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="form-group" style={{ marginTop: "14px" }}>
+                    <label>Thư mục lưu file ZIP tải về</label>
+                    <div style={{ display: "flex", gap: "8px" }}>
+                      <input
+                        type="text"
+                        className="text-input"
+                        value={config.output_dir}
+                        onChange={(e) =>
+                          setConfig((prev) => ({ ...prev, output_dir: e.target.value }))
+                        }
+                      />
+                      <button
+                        type="button"
+                        className="secondary-btn"
+                        onClick={() => handlePickDirectory("zip")}
+                      >
+                        <FolderOpen size={15} /> Chọn
+                      </button>
+                    </div>
+                    <span className="field-hint">
+                      Chỉ dùng để lưu file <code>.zip</code> khi bấm "Tải ZIP Output" (không phải thư mục{" "}
+                      <code>3. Files</code> nơi KisorDoc sinh file Word). Nếu để trống sẽ tự lưu vào{" "}
+                      <code>Documents\KisorDoc_Outputs</code>.
+                    </span>
+                  </div>
+
+                  <div style={{ marginTop: "16px" }}>
+                    <button
+                      className="primary-btn"
+                      onClick={handleSaveDesktopSettings}
+                      disabled={!hasUnsavedDesktopChanges || Boolean(apiUrlError) || savingDesktop}
+                    >
+                      {savingDesktop ? "Đang lưu..." : "Lưu Cấu Hình Desktop"}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Card 2: Backend .env */}
+                <div className="panel-card" style={{ marginBottom: 0 }}>
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      marginBottom: "14px",
+                    }}
+                  >
+                    <h3 style={{ margin: 0 }}>2. Cấu Hình Thư Mục Dự Án (.env Backend)</h3>
+                    {hasUnsavedProjectChanges && (
+                      <span className="badge-unsaved">Chưa lưu</span>
+                    )}
+                  </div>
+
+                  <div className="form-group">
+                    <label>Thư mục gốc dự án (PROJECT_PATH)</label>
+                    <div style={{ display: "flex", gap: "8px" }}>
+                      <input
+                        type="text"
+                        className="text-input"
+                        value={projectConfig.project_path}
+                        onChange={(e) =>
+                          setProjectConfig((prev) => ({ ...prev, project_path: e.target.value }))
+                        }
+                        placeholder="VD: D:\Antigravity\1. Tu dong xu ly tai lieu"
+                      />
+                      <button
+                        type="button"
+                        className="secondary-btn"
+                        onClick={() => handlePickDirectory("project")}
+                      >
+                        <FolderOpen size={15} /> Chọn
+                      </button>
+                    </div>
+                  </div>
+
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
+                      gap: "12px",
+                      marginTop: "14px",
+                    }}
+                  >
+                    <div className="form-group">
+                      <label>Thư mục Data (DATA_FOLDER)</label>
+                      <input
+                        type="text"
+                        className="text-input"
+                        value={projectConfig.data_folder}
+                        onChange={(e) =>
+                          setProjectConfig((prev) => ({ ...prev, data_folder: e.target.value }))
+                        }
+                      />
+                    </div>
+                    <div className="form-group">
+                      <label>Thư mục Templates (TEMPLATE_FOLDER)</label>
+                      <input
+                        type="text"
+                        className="text-input"
+                        value={projectConfig.template_folder}
+                        onChange={(e) =>
+                          setProjectConfig((prev) => ({
+                            ...prev,
+                            template_folder: e.target.value,
+                          }))
+                        }
+                      />
+                    </div>
+                    <div className="form-group">
+                      <label>Thư mục Output (FILE_FOLDER)</label>
+                      <input
+                        type="text"
+                        className="text-input"
+                        value={projectConfig.file_folder}
+                        onChange={(e) =>
+                          setProjectConfig((prev) => ({ ...prev, file_folder: e.target.value }))
+                        }
+                      />
+                    </div>
+                  </div>
+
+                  <p className="field-hint" style={{ marginTop: "10px" }}>
+                    Lưu trực tiếp vào file <code>.env</code> trên máy chủ localhost và tự động tải lại danh sách
+                    Quy trình / Gói dữ liệu / Template.
+                  </p>
+
+                  <div style={{ marginTop: "16px" }}>
+                    <button
+                      className="primary-btn"
+                      onClick={handleSaveProjectSettings}
+                      disabled={!hasUnsavedProjectChanges || !apiStatus?.ok || savingProject}
+                    >
+                      {savingProject ? "Đang lưu..." : "Lưu Cấu Hình Dự Án (.env)"}
+                    </button>
+                  </div>
                 </div>
               </div>
 
-              {/* Card 2: Backend .env */}
-              <div className="panel-card" style={{ marginBottom: 0 }}>
-                <div
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    marginBottom: "14px",
-                  }}
-                >
-                  <h3 style={{ margin: 0 }}>2. Cấu Hình Thư Mục Dự Án (.env Backend)</h3>
-                  {hasUnsavedProjectChanges && (
-                    <span className="badge-unsaved">Chưa lưu</span>
-                  )}
-                </div>
+              {/* Cột phải: Giao diện (Theme) */}
+              <div className="settings-col">
+                <div className="panel-card" style={{ marginBottom: 0 }}>
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      marginBottom: "14px",
+                    }}
+                  >
+                    <h3 style={{ margin: 0 }}>Giao Diện (Theme)</h3>
+                    {(config.theme || "notion") !== (savedConfig.theme || "notion") && (
+                      <span className="badge-unsaved">Chưa lưu</span>
+                    )}
+                  </div>
 
-                <div className="form-group">
-                  <label>Thư mục gốc dự án (PROJECT_PATH)</label>
-                  <div style={{ display: "flex", gap: "8px" }}>
-                    <input
-                      type="text"
+                  <div className="form-group">
+                    <label>Chọn phong cách hiển thị</label>
+                    <select
                       className="text-input"
-                      value={projectConfig.project_path}
+                      value={config.theme || "notion"}
                       onChange={(e) =>
-                        setProjectConfig((prev) => ({ ...prev, project_path: e.target.value }))
+                        setConfig((prev) => ({ ...prev, theme: e.target.value }))
                       }
-                      placeholder="VD: D:\Antigravity\1. Tu dong xu ly tai lieu"
-                    />
-                    <button
-                      type="button"
-                      className="secondary-btn"
-                      onClick={() => handlePickDirectory("project")}
                     >
-                      <FolderOpen size={15} /> Chọn
+                      <option value="notion">Notion — Sáng ấm (Mặc định)</option>
+                      <option value="linear">Linear — Tối tối giản</option>
+                      <option value="classic">Classic — Sidebar tối, nền sáng</option>
+                    </select>
+                    <span className="field-hint">
+                      Xem trước ngay lập tức; bấm lưu để ghi nhớ vào <code>settings.json</code>.
+                    </span>
+                  </div>
+
+                  <div style={{ marginTop: "16px" }}>
+                    <button
+                      className="primary-btn"
+                      onClick={handleSaveDesktopSettings}
+                      disabled={!hasUnsavedDesktopChanges || Boolean(apiUrlError) || savingDesktop}
+                    >
+                      {savingDesktop ? "Đang lưu..." : "Lưu Giao Diện"}
                     </button>
                   </div>
-                </div>
-
-                <div
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
-                    gap: "12px",
-                    marginTop: "14px",
-                  }}
-                >
-                  <div className="form-group">
-                    <label>Thư mục Data (DATA_FOLDER)</label>
-                    <input
-                      type="text"
-                      className="text-input"
-                      value={projectConfig.data_folder}
-                      onChange={(e) =>
-                        setProjectConfig((prev) => ({ ...prev, data_folder: e.target.value }))
-                      }
-                    />
-                  </div>
-                  <div className="form-group">
-                    <label>Thư mục Templates (TEMPLATE_FOLDER)</label>
-                    <input
-                      type="text"
-                      className="text-input"
-                      value={projectConfig.template_folder}
-                      onChange={(e) =>
-                        setProjectConfig((prev) => ({
-                          ...prev,
-                          template_folder: e.target.value,
-                        }))
-                      }
-                    />
-                  </div>
-                  <div className="form-group">
-                    <label>Thư mục Output (FILE_FOLDER)</label>
-                    <input
-                      type="text"
-                      className="text-input"
-                      value={projectConfig.file_folder}
-                      onChange={(e) =>
-                        setProjectConfig((prev) => ({ ...prev, file_folder: e.target.value }))
-                      }
-                    />
-                  </div>
-                </div>
-
-                <p className="field-hint" style={{ marginTop: "10px" }}>
-                  Lưu trực tiếp vào file <code>.env</code> trên máy chủ localhost và tự động tải lại danh sách
-                  Quy trình / Gói dữ liệu / Template.
-                </p>
-
-                <div style={{ marginTop: "16px" }}>
-                  <button
-                    className="primary-btn"
-                    onClick={handleSaveProjectSettings}
-                    disabled={!hasUnsavedProjectChanges || !apiStatus?.ok || savingProject}
-                  >
-                    {savingProject ? "Đang lưu..." : "Lưu Cấu Hình Dự Án (.env)"}
-                  </button>
                 </div>
               </div>
             </div>
