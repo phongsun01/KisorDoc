@@ -1,7 +1,7 @@
 use crate::errors::AppError;
 use crate::kisordoc::{
     self, KisorGenerateRequest, KisorJobCreated, KisorOption, KisorPackage, KisorProjectConfig,
-    KisorRepeatMembersResponse, KisorTemplate,
+    KisorRepeatMembersResponse, KisorTemplate, MscPushExcelRequest,
 };
 use crate::models::AppConfig;
 use crate::state::AppState;
@@ -134,6 +134,32 @@ pub async fn kisor_save_project_config(
 ) -> Result<KisorProjectConfig, AppError> {
     let url = state.get_config().kisor_api_url;
     kisordoc::save_project_config(&state.http_client, &url, &config).await
+}
+
+#[tauri::command]
+pub async fn kisor_msc_lookup(
+    code: String,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, AppError> {
+    let url = state.get_config().kisor_api_url;
+    kisordoc::msc_lookup(&state.http_client, &url, &code).await
+}
+
+#[tauri::command]
+pub async fn kisor_msc_excel_targets(
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, AppError> {
+    let url = state.get_config().kisor_api_url;
+    kisordoc::msc_excel_targets(&state.http_client, &url).await
+}
+
+#[tauri::command]
+pub async fn kisor_msc_push_to_excel(
+    request: MscPushExcelRequest,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, AppError> {
+    let url = state.get_config().kisor_api_url;
+    kisordoc::msc_push_to_excel(&state.http_client, &url, &request).await
 }
 
 #[tauri::command]

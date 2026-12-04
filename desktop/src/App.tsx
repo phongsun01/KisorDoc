@@ -20,6 +20,7 @@ import {
   CheckCircle,
   XCircle,
   Wifi,
+  Wrench,
 } from "lucide-react";
 import {
   api,
@@ -32,11 +33,14 @@ import {
   KisorJobStatus,
   KisorJobSummary,
   KisorLogEvent,
+  MscLookupResponse,
+  MscExcelTarget,
+  MscPushExcelResult,
 } from "./api";
 import { ToastContainer, ToastItem } from "./components/Toast";
 import "./App.css";
 
-type TabId = "generate" | "jobs" | "settings";
+type TabId = "generate" | "jobs" | "tools" | "settings";
 
 const DEFAULT_API_URL = "http://127.0.0.1:8000";
 
@@ -135,6 +139,21 @@ function App() {
   const logOffsetRef = useRef<number>(0);
   const logBoxRef = useRef<HTMLDivElement | null>(null);
   const stickToBottomRef = useRef<boolean>(true);
+
+  // Công cụ (Mua sắm công) states
+  const [mscCode, setMscCode] = useState("");
+  const [mscLoading, setMscLoading] = useState(false);
+  const [mscResult, setMscResult] = useState<MscLookupResponse | null>(null);
+  const [mscItemIdx, setMscItemIdx] = useState(0);
+  const [mscEditedFields, setMscEditedFields] = useState<Record<string, string | number>>({});
+  const [excelTargets, setExcelTargets] = useState<MscExcelTarget[]>([]);
+  const [targetFile, setTargetFile] = useState("");
+  const [targetSheet, setTargetSheet] = useState("");
+  const [writeMode, setWriteMode] = useState<"append" | "update">("append");
+  const [matchColumn, setMatchColumn] = useState("KHLCNT_ID");
+  const [matchValue, setMatchValue] = useState("");
+  const [pushingExcel, setPushingExcel] = useState(false);
+  const [lastPushResult, setLastPushResult] = useState<MscPushExcelResult | null>(null);
 
   const apiUrlError = validateApiUrl(config.kisor_api_url);
 
@@ -629,6 +648,91 @@ function App() {
     }
   };
 
+  const loadExcelTargets = async () => {
+    try {
+      const targets = await api.kisorMscExcelTargets();
+      setExcelTargets(targets);
+      if (targets.length > 0) {
+        const preferredFile =
+          targets.find((t) => t.file.toLowerCase().includes("dulieumuasam")) ||
+          targets[0];
+        setTargetFile(preferredFile.file);
+        const preferredSheet =
+          preferredFile.sheets.find((s) => s.name === "GoiThau") ||
+          preferredFile.sheets[0];
+        setTargetSheet(preferredSheet ? preferredSheet.name : "");
+      }
+    } catch (e) {
+      console.error("Load excel targets error:", e);
+    }
+  };
+
+  const handleMscLookup = async () => {
+    const trimmed = mscCode.trim().toUpperCase();
+    if (!trimmed) {
+      addToast("warn", "Vui lòng nhập số Kế hoạch (PL...) hoặc TBMT (IB...)!");
+      return;
+    }
+    setMscLoading(true);
+    setMscResult(null);
+    setLastPushResult(null);
+    try {
+      const [res] = await Promise.all([
+        api.kisorMscLookup(trimmed),
+        excelTargets.length === 0 ? loadExcelTargets() : Promise.resolve(),
+      ]);
+      setMscResult(res);
+      setMscItemIdx(0);
+      const firstFields = res.items[0]?.fields || {};
+      setMscEditedFields({ ...firstFields });
+      if (firstFields["KHLCNT_ID"]) {
+        setMatchValue(String(firstFields["KHLCNT_ID"]));
+      }
+      addToast("success", `Đã tải dữ liệu ${res.kind} '${res.code}' (${res.items.length} gói)!`);
+    } catch (e: any) {
+      addToast("error", `Lỗi tra cứu Mua sắm công: ${e}`);
+    } finally {
+      setMscLoading(false);
+    }
+  };
+
+  const handleSelectMscItem = (idx: number) => {
+    setMscItemIdx(idx);
+    const fields = mscResult?.items[idx]?.fields || {};
+    setMscEditedFields({ ...fields });
+    if (fields["KHLCNT_ID"]) {
+      setMatchValue(String(fields["KHLCNT_ID"]));
+    }
+  };
+
+  const handlePushToExcel = async () => {
+    if (!targetFile || !targetSheet) {
+      addToast("warn", "Vui lòng chọn File Excel và Sheet đích!");
+      return;
+    }
+    setPushingExcel(true);
+    setLastPushResult(null);
+    try {
+      const res = await api.kisorMscPushToExcel({
+        filename: targetFile,
+        sheet_name: targetSheet,
+        fields: mscEditedFields,
+        match_column: writeMode === "update" ? matchColumn : "",
+        match_value: writeMode === "update" ? matchValue : "",
+      });
+      setLastPushResult(res);
+      addToast(
+        "success",
+        `${res.action === "updated" ? "Đã cập nhật" : "Đã thêm"} dòng ${res.row_index} trong ${res.file} (${res.sheet})!`
+      );
+      await refreshKisorApi(false, false);
+    } catch (e: any) {
+      addToast("error", `Lỗi ghi Excel: ${e}`);
+    } finally {
+      setPushingExcel(false);
+    }
+  };
+
   const handleSaveDesktopSettings = async () => {
     const normalized = normalizeApiUrl(config.kisor_api_url);
     const err = validateApiUrl(normalized);
@@ -761,6 +865,17 @@ function App() {
             {!sidebarCollapsed && <span>Log & Kết quả</span>}
           </button>
           <button
+            className={`nav-item ${activeTab === "tools" ? "active" : ""}`}
+            onClick={() => {
+              setActiveTab("tools");
+              if (excelTargets.length === 0) loadExcelTargets();
+            }}
+            title="Công cụ"
+          >
+            <Wrench size={19} />
+            {!sidebarCollapsed && <span>Công cụ</span>}
+          </button>
+          <button
             className={`nav-item ${activeTab === "settings" ? "active" : ""}`}
             onClick={() => setActiveTab("settings")}
             title="Cài đặt"
@@ -797,6 +912,7 @@ function App() {
             <h1>
               {activeTab === "generate" && "Sinh Văn Bản Tự Động (KisorDoc)"}
               {activeTab === "jobs" && "Log & Kết Quả Xử Lý"}
+              {activeTab === "tools" && "Công Cụ — Lấy Dữ Liệu Mua Sắm Công"}
               {activeTab === "settings" && "Cấu Hình Hệ Thống"}
             </h1>
             <p className="subtitle">
@@ -804,6 +920,8 @@ function App() {
                 "Chọn quy trình, gói dữ liệu (theo cột Show) và template Word (theo cột Name)"}
               {activeTab === "jobs" &&
                 "Theo dõi tiến trình, xem log chi tiết, hủy job hoặc mở thư mục đầu ra"}
+              {activeTab === "tools" &&
+                "Tra cứu công khai theo số KHLCNT (PL...) hoặc TBMT (IB...) không cần đăng nhập và đẩy vào Excel"}
               {activeTab === "settings" &&
                 "Quản lý kết nối KisorDoc API (settings.json) và thư mục dự án (.env)"}
             </p>
@@ -1409,6 +1527,242 @@ function App() {
                   </div>
                 )}
               </div>
+            </div>
+          )}
+
+          {activeTab === "tools" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
+              <div className="panel-card" style={{ marginBottom: 0 }}>
+                <h3 style={{ marginBottom: "10px" }}>1. Tra Cứu Từ Cổng Mua Sắm Công (Công Khai)</h3>
+                <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+                  <input
+                    type="text"
+                    className="text-input"
+                    style={{ flex: 1, minWidth: "260px" }}
+                    placeholder="Nhập số KHLCNT (VD: PL2600442119) hoặc số TBMT (VD: IB2600123456)..."
+                    value={mscCode}
+                    onChange={(e) => setMscCode(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") handleMscLookup();
+                    }}
+                  />
+                  <button
+                    className="primary-btn"
+                    onClick={handleMscLookup}
+                    disabled={mscLoading}
+                  >
+                    <Search size={15} />
+                    {mscLoading ? "Đang tra cứu..." : "Tra cứu Mua sắm công"}
+                  </button>
+                </div>
+                <p className="field-hint" style={{ marginTop: "8px" }}>
+                  Truy vấn trực tiếp dữ liệu công khai từ <code>muasamcong.mof.gov.vn</code>, không cần đăng nhập.
+                </p>
+              </div>
+
+              {mscResult && (
+                <div className="generate-grid">
+                  {/* Cột trái: Xem trước & chỉnh sửa trường dữ liệu */}
+                  <div className="panel-card">
+                    <h3 style={{ marginBottom: "8px" }}>
+                      2. Dữ Liệu Lấy Được ({mscResult.kind}: {mscResult.code})
+                    </h3>
+                    <p className="field-hint" style={{ marginBottom: "12px" }}>
+                      <b>{mscResult.title}</b>
+                      {mscResult.investor ? ` • Chủ đầu tư: ${mscResult.investor}` : ""}
+                      {mscResult.public_date ? ` • Đăng tải: ${mscResult.public_date}` : ""}
+                    </p>
+
+                    {mscResult.items.length > 1 && (
+                      <div className="form-group" style={{ marginBottom: "12px" }}>
+                        <label>Chọn gói thầu trong KHLCNT ({mscResult.items.length} gói)</label>
+                        <select
+                          className="text-input"
+                          value={mscItemIdx}
+                          onChange={(e) => handleSelectMscItem(Number(e.target.value))}
+                        >
+                          {mscResult.items.map((it, idx) => (
+                            <option key={idx} value={idx}>
+                              {it.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
+                    <div className="file-results-wrap" style={{ maxHeight: "360px" }}>
+                      <table className="file-results-table">
+                        <thead>
+                          <tr>
+                            <th style={{ width: "38%" }}>Cột Excel</th>
+                            <th>Giá trị sẽ ghi</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {Object.entries(mscEditedFields).map(([k, v]) => (
+                            <tr key={k}>
+                              <td style={{ fontWeight: 600 }}>{k}</td>
+                              <td>
+                                <input
+                                  type="text"
+                                  className="text-input"
+                                  style={{ padding: "5px 8px", fontSize: "13px" }}
+                                  value={String(v ?? "")}
+                                  onChange={(e) =>
+                                    setMscEditedFields((prev) => ({
+                                      ...prev,
+                                      [k]: e.target.value,
+                                    }))
+                                  }
+                                />
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  {/* Cột phải: Chọn file Excel & Đẩy dòng */}
+                  <div className="panel-card">
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        marginBottom: "12px",
+                      }}
+                    >
+                      <h3 style={{ margin: 0 }}>3. Đẩy Vào File Excel</h3>
+                      <button
+                        className="secondary-btn sm-btn"
+                        onClick={loadExcelTargets}
+                      >
+                        <RotateCw size={13} /> Quét lại Excel
+                      </button>
+                    </div>
+
+                    <div className="form-group">
+                      <label>File Excel đích (trong DATA_FOLDER)</label>
+                      <select
+                        className="text-input"
+                        value={targetFile}
+                        onChange={(e) => {
+                          const f = e.target.value;
+                          setTargetFile(f);
+                          const found = excelTargets.find((t) => t.file === f);
+                          const s =
+                            found?.sheets.find((x) => x.name === "GoiThau") ||
+                            found?.sheets[0];
+                          setTargetSheet(s ? s.name : "");
+                        }}
+                      >
+                        {excelTargets.length === 0 && (
+                          <option value="">-- Không có file Excel --</option>
+                        )}
+                        {excelTargets.map((t) => (
+                          <option key={t.file} value={t.file}>
+                            {t.file}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="form-group" style={{ marginTop: "12px" }}>
+                      <label>Sheet đích</label>
+                      <select
+                        className="text-input"
+                        value={targetSheet}
+                        onChange={(e) => setTargetSheet(e.target.value)}
+                      >
+                        {(excelTargets.find((t) => t.file === targetFile)?.sheets || []).map(
+                          (s) => (
+                            <option key={s.name} value={s.name}>
+                              {s.name} ({s.columns.length} cột)
+                            </option>
+                          )
+                        )}
+                      </select>
+                    </div>
+
+                    <div className="form-group" style={{ marginTop: "12px" }}>
+                      <label>Chế độ ghi</label>
+                      <select
+                        className="text-input"
+                        value={writeMode}
+                        onChange={(e) =>
+                          setWriteMode(e.target.value as "append" | "update")
+                        }
+                      >
+                        <option value="append">Thêm 1 dòng mới vào cuối bảng</option>
+                        <option value="update">Cập nhật dòng khớp theo cột (nếu có)</option>
+                      </select>
+                    </div>
+
+                    {writeMode === "update" && (
+                      <div
+                        style={{
+                          display: "grid",
+                          gridTemplateColumns: "1fr 1fr",
+                          gap: "10px",
+                          marginTop: "12px",
+                        }}
+                      >
+                        <div className="form-group">
+                          <label>Cột đối chiếu</label>
+                          <select
+                            className="text-input"
+                            value={matchColumn}
+                            onChange={(e) => setMatchColumn(e.target.value)}
+                          >
+                            {(
+                              excelTargets
+                                .find((t) => t.file === targetFile)
+                                ?.sheets.find((s) => s.name === targetSheet)?.columns || []
+                            ).map((col) => (
+                              <option key={col} value={col}>
+                                {col}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="form-group">
+                          <label>Giá trị đối chiếu</label>
+                          <input
+                            type="text"
+                            className="text-input"
+                            value={matchValue}
+                            onChange={(e) => setMatchValue(e.target.value)}
+                            placeholder="VD: PL2600442119"
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    <div style={{ marginTop: "16px" }}>
+                      <button
+                        className="primary-btn"
+                        style={{ width: "100%", justifyContent: "center" }}
+                        onClick={handlePushToExcel}
+                        disabled={pushingExcel || !targetFile || !targetSheet}
+                      >
+                        {pushingExcel ? "Đang ghi vào Excel..." : "Đẩy Vào 1 Dòng Excel"}
+                      </button>
+                    </div>
+
+                    {lastPushResult && (
+                      <div className="conn-banner ok" style={{ display: "block" }}>
+                        <strong>
+                          ✓ {lastPushResult.action === "updated" ? "Đã cập nhật" : "Đã thêm mới"} dòng{" "}
+                          {lastPushResult.row_index}
+                        </strong>{" "}
+                        trong <code>{lastPushResult.file}</code> ({lastPushResult.sheet}) —{" "}
+                        {lastPushResult.written_columns.length} cột đã ghi. Dữ liệu đã được nạp lại!
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

@@ -124,6 +124,44 @@ export interface KisorJobSummary {
   has_files?: boolean;
 }
 
+export interface MscLookupItem {
+  label: string;
+  fields: Record<string, string | number>;
+}
+
+export interface MscLookupResponse {
+  kind: "PL" | "IB" | string;
+  code: string;
+  title: string;
+  investor: string;
+  decision_no: string;
+  decision_date: string;
+  public_date: string;
+  items: MscLookupItem[];
+}
+
+export interface MscExcelTarget {
+  file: string;
+  sheets: { name: string; columns: string[] }[];
+}
+
+export interface MscPushExcelRequest {
+  filename: string;
+  sheet_name: string;
+  fields: Record<string, string | number>;
+  match_column: string;
+  match_value: string;
+}
+
+export interface MscPushExcelResult {
+  ok: boolean;
+  action: "appended" | "updated" | string;
+  file: string;
+  sheet: string;
+  row_index: number;
+  written_columns: string[];
+}
+
 export const api = {
   kisorHealth: () =>
     invoke<{ status: string; version: string; time: string }>("kisor_health"),
@@ -166,6 +204,12 @@ export const api = {
     invoke<KisorProjectConfig>("kisor_get_project_config"),
   kisorSaveProjectConfig: (config: KisorProjectConfig) =>
     invoke<KisorProjectConfig>("kisor_save_project_config", { config }),
+  kisorMscLookup: (code: string) =>
+    invoke<MscLookupResponse>("kisor_msc_lookup", { code }),
+  kisorMscExcelTargets: () =>
+    invoke<MscExcelTarget[]>("kisor_msc_excel_targets"),
+  kisorMscPushToExcel: (request: MscPushExcelRequest) =>
+    invoke<MscPushExcelResult>("kisor_msc_push_to_excel", { request }),
   kisorDownloadJobZip: (jobId: string, destPath?: string | null) =>
     invoke<string>("kisor_download_job_zip", { jobId, destPath: destPath ?? null }),
   openFolder: (path: string) => invoke<void>("open_folder", { path }),

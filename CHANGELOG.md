@@ -1,5 +1,14 @@
 # Changelog
 
+## [5.6.0] - 2026-12-04
+
+### Added
+- **Menu Công cụ — Tra cứu Mua sắm công & đẩy vào Excel (`kisorlib/msc_client.py`, `api.py`, `desktop/`):**
+  - Tra cứu công khai thông tin KHLCNT (`PL...`) và TBMT / KQLCNT (`IB...`) từ `muasamcong.mof.gov.vn` **không cần đăng nhập** (dùng guest session + `DEFAULT@SECLEVEL=1`).
+  - Tự động map sang các cột chuẩn (`KHLCNT_ID`, `Tên gói thầu`, `Giá gói thầu`, `Hình thức LCNT`, `Đăng tải TBMT`, `Tên nhà thầu`, `Giá trúng thầu`, v.v.), cho phép xem/chỉnh sửa giá trị trên UI trước khi ghi.
+  - Thêm `GET /msc/lookup`, `GET /msc/excel-targets` và `POST /msc/push-to-excel` (giới hạn loopback) để thêm dòng mới (tự tăng `TT`) hoặc cập nhật dòng trùng theo cột đối chiếu trong file `.xlsx` thuộc `DATA_FOLDER`, sau đó tự nạp lại dữ liệu Desktop.
+- **Tests (`tests/test_msc.py`):** Bổ sung 5 unit test cho tra cứu `PL`/`IB`, ghi/cập nhật Excel và API `/msc/*`.
+
 ## [5.5.0] - 2026-12-04
 
 ### Added

@@ -57,6 +57,15 @@ pub struct KisorProjectConfig {
     pub file_folder: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MscPushExcelRequest {
+    pub filename: String,
+    pub sheet_name: String,
+    pub fields: serde_json::Value,
+    pub match_column: String,
+    pub match_value: String,
+}
+
 fn base_url(api_url: &str) -> String {
     api_url.trim().trim_end_matches('/').to_string()
 }
@@ -286,6 +295,52 @@ pub async fn save_project_config(
         .send()
         .await
         .map_err(|e| AppError::Other(format!("Lỗi lưu cấu hình dự án (/config): {}", e)))?;
+    handle_response(resp).await
+}
+
+pub async fn msc_lookup(
+    client: &reqwest::Client,
+    api_url: &str,
+    code: &str,
+) -> Result<serde_json::Value, AppError> {
+    let url = url::Url::parse_with_params(
+        &format!("{}/msc/lookup", base_url(api_url)),
+        &[("code", code)],
+    )
+    .map_err(|e| AppError::Other(format!("URL không hợp lệ: {}", e)))?;
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi gọi /msc/lookup: {}", e)))?;
+    handle_response(resp).await
+}
+
+pub async fn msc_excel_targets(
+    client: &reqwest::Client,
+    api_url: &str,
+) -> Result<serde_json::Value, AppError> {
+    let url = format!("{}/msc/excel-targets", base_url(api_url));
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi gọi /msc/excel-targets: {}", e)))?;
+    handle_response(resp).await
+}
+
+pub async fn msc_push_to_excel(
+    client: &reqwest::Client,
+    api_url: &str,
+    req: &MscPushExcelRequest,
+) -> Result<serde_json::Value, AppError> {
+    let url = format!("{}/msc/push-to-excel", base_url(api_url));
+    let resp = client
+        .post(&url)
+        .json(req)
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi gọi /msc/push-to-excel: {}", e)))?;
     handle_response(resp).await
 }
 

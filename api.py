@@ -829,6 +829,69 @@ def update_project_config(body: ProjectConfigPayload, request: Request):
 
 
 # ──────────────────────────────────────────────────────────────────────────────
+# Công cụ: Tra cứu Mua sắm công (PL / IB) & Ghi vào Excel
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+class MscPushExcelRequest(BaseModel):
+    filename:     str
+    sheet_name:   str
+    fields:       Dict[str, Any]
+    match_column: str = ""
+    match_value:  str = ""
+
+
+@app.get("/msc/lookup", tags=["msc"])
+def msc_lookup(code: str = Query(..., description="Số KHLCNT (PL...) hoặc TBMT (IB...)")):
+    """Tra cứu dữ liệu công khai từ muasamcong.mof.gov.vn (không cần đăng nhập)."""
+    try:
+        from kisorlib.msc_client import lookup_msc  # type: ignore
+
+        return lookup_msc(code)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Lỗi kết nối Mua sắm công: {exc}")
+
+
+@app.get("/msc/excel-targets", tags=["msc"])
+def msc_excel_targets(request: Request):
+    """Liệt kê các file Excel + sheet + cột trong DATA_FOLDER (chỉ loopback)."""
+    _require_loopback(request)
+    try:
+        from kisorlib.msc_client import list_excel_targets  # type: ignore
+
+        cfg = load_config()
+        return list_excel_targets(cfg)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/msc/push-to-excel", tags=["msc"])
+def msc_push_to_excel(body: MscPushExcelRequest, request: Request):
+    """Đẩy 1 dòng dữ liệu Mua sắm công vào file Excel trong DATA_FOLDER (chỉ loopback)."""
+    _require_loopback(request)
+    try:
+        from kisorlib.msc_client import write_msc_to_excel  # type: ignore
+
+        cfg = load_config()
+        return write_msc_to_excel(
+            cfg=cfg,
+            filename=body.filename,
+            sheet_name=body.sheet_name,
+            fields=body.fields,
+            match_column=body.match_column,
+            match_value=body.match_value,
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+# ──────────────────────────────────────────────────────────────────────────────
 # Entry point (chạy độc lập, không qua runner.py)
 # ──────────────────────────────────────────────────────────────────────────────
 

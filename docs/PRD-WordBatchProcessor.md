@@ -1169,6 +1169,8 @@ Cho phép trong file Word tự động chọn hiển thị các đoạn văn b�
         Chào giá trực tuyến rút gọn. Gói thầu mua sắm hàng hóa có giá không quá 02 tỷ đồng nên áp dụng theo hình thức chào giá trực tuyến rút gọn, phù hợp với quy định tại khoản 3 Điều 99 Nghị định số 214/2025/NĐ-CP. Thực hiện đấu thầu qua mạng phù hợp với Thông tư số 79/2025/TT-BTC ngày 04/8/2025.
         {%p else %}
         (Nội dung mặc định)
+
+        
         {%p endif %}
         ```
      2. **Điều kiện trong cùng 1 dòng/câu (Inline):** Dùng `{% if ... %}...{% else %}...{% endif %}` khi chỉ muốn thay đổi vài cụm từ nằm giữa một câu văn đang có sẵn.
