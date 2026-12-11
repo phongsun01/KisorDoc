@@ -1,10 +1,11 @@
+use crate::ai_vault;
 use crate::errors::AppError;
 use crate::kisordoc::{
-    self, ExcelCleanApplyRequest, ExcelCleanPreviewRequest, KisorGenerateRequest, KisorJobCreated,
-    KisorOption, KisorPackage, KisorProjectConfig, KisorRepeatMembersResponse, KisorTemplate,
-    MscPushExcelRequest,
+    self, AiTestRequest, ExcelCleanApplyRequest, ExcelCleanPreviewRequest, KisorGenerateRequest,
+    KisorJobCreated, KisorOption, KisorPackage, KisorProjectConfig, KisorRepeatMembersResponse,
+    KisorTemplate, MscPushExcelRequest,
 };
-use crate::models::AppConfig;
+use crate::models::{AiConfigView, AiSaveConfigPayload, AiTestConnectionPayload, AppConfig};
 use crate::state::AppState;
 use std::path::PathBuf;
 use tauri::State;
@@ -263,5 +264,139 @@ pub fn get_settings(state: State<'_, AppState>) -> Result<AppConfig, AppError> {
 
 #[tauri::command]
 pub fn save_settings(config: AppConfig, state: State<'_, AppState>) -> Result<(), AppError> {
-    state.save_config(&config)
+    // Giữ nguyên cấu hình AI hiện tại khi người dùng lưu từ thẻ Kết nối / Giao diện
+    let current = state.get_config();
+    let merged = AppConfig {
+        kisor_api_url: config.kisor_api_url,
+        output_dir: config.output_dir,
+        theme: config.theme,
+        ai_provider: current.ai_provider,
+        ai_base_url: current.ai_base_url,
+        ai_model: current.ai_model,
+        ai_confirm_before_write: current.ai_confirm_before_write,
+        ai_max_file_mb: current.ai_max_file_mb,
+        ai_max_pdf_pages: current.ai_max_pdf_pages,
+    };
+    state.save_config(&merged)
+}
+
+fn build_ai_config_view(state: &AppState) -> AiConfigView {
+    let cfg = state.get_config();
+    let vault_path = state.vault_path();
+    AiConfigView {
+        has_api_key: ai_vault::has_api_key(&vault_path, &cfg.ai_provider),
+        saved_providers: ai_vault::list_saved_providers(&vault_path),
+        ai_provider: cfg.ai_provider,
+        ai_base_url: cfg.ai_base_url,
+        ai_model: cfg.ai_model,
+        ai_confirm_before_write: cfg.ai_confirm_before_write,
+        ai_max_file_mb: cfg.ai_max_file_mb,
+        ai_max_pdf_pages: cfg.ai_max_pdf_pages,
+    }
+}
+
+#[tauri::command]
+pub fn ai_get_config(state: State<'_, AppState>) -> Result<AiConfigView, AppError> {
+    Ok(build_ai_config_view(&state))
+}
+
+#[tauri::command]
+pub fn ai_save_config(
+    payload: AiSaveConfigPayload,
+    state: State<'_, AppState>,
+) -> Result<AiConfigView, AppError> {
+    let provider = payload.ai_provider.trim().to_lowercase();
+    if provider.is_empty() {
+        return Err(AppError::Validation("Nhà cung cấp AI không hợp lệ.".to_string()));
+    }
+    if let Some(raw_key) = payload.api_key.as_deref() {
+        let trimmed = raw_key.trim();
+        if !trimmed.is_empty() {
+            ai_vault::save_api_key(&state.vault_path(), &provider, trimmed)?;
+        }
+    }
+
+    let mut cfg = state.get_config();
+    cfg.ai_provider = provider;
+    cfg.ai_base_url = payload.ai_base_url.trim().to_string();
+    cfg.ai_model = payload.ai_model.trim().to_string();
+    cfg.ai_confirm_before_write = payload.ai_confirm_before_write;
+    cfg.ai_max_file_mb = payload.ai_max_file_mb.clamp(1, 100);
+    cfg.ai_max_pdf_pages = payload.ai_max_pdf_pages.clamp(1, 200);
+    state.save_config(&cfg)?;
+
+    Ok(build_ai_config_view(&state))
+}
+
+#[tauri::command]
+pub fn ai_clear_api_key(
+    provider: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<AiConfigView, AppError> {
+    ai_vault::clear_api_key(&state.vault_path(), provider.as_deref())?;
+    Ok(build_ai_config_view(&state))
+}
+
+#[tauri::command]
+pub async fn ai_test_connection(
+    payload: AiTestConnectionPayload,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, AppError> {
+    let cfg = state.get_config();
+    let provider = payload.ai_provider.trim().to_lowercase();
+    let draft_key = payload
+        .api_key
+        .as_deref()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let resolved_key = match draft_key {
+        Some(k) => Some(k),
+        None => ai_vault::get_api_key(&state.vault_path(), &provider)?,
+    };
+
+    let req = AiTestRequest {
+        provider,
+        base_url: payload.ai_base_url.trim().to_string(),
+        model: payload.ai_model.trim().to_string(),
+    };
+    kisordoc::ai_test_connection(
+        &state.http_client,
+        &cfg.kisor_api_url,
+        &req,
+        resolved_key.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn ai_list_models(
+    payload: AiTestConnectionPayload,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, AppError> {
+    let cfg = state.get_config();
+    let provider = payload.ai_provider.trim().to_lowercase();
+    let draft_key = payload
+        .api_key
+        .as_deref()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let resolved_key = match draft_key {
+        Some(k) => Some(k),
+        None => ai_vault::get_api_key(&state.vault_path(), &provider)?,
+    };
+
+    let req = AiTestRequest {
+        provider,
+        base_url: payload.ai_base_url.trim().to_string(),
+        model: String::new(),
+    };
+    kisordoc::ai_list_models(
+        &state.http_client,
+        &cfg.kisor_api_url,
+        &req,
+        resolved_key.as_deref(),
+    )
+    .await
 }

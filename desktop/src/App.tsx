@@ -24,10 +24,13 @@ import {
   RotateCcw,
   ShieldAlert,
   Sparkles as CleanIcon,
+  KeyRound,
 } from "lucide-react";
 import {
   api,
   AppConfig,
+  AiConfigView,
+  AiTestConnectionResult,
   KisorProjectConfig,
   KisorOption,
   KisorPackage,
@@ -49,6 +52,86 @@ import "./App.css";
 type TabId = "generate" | "jobs" | "tools" | "settings";
 
 const DEFAULT_API_URL = "http://127.0.0.1:8000";
+
+const AI_PROVIDER_PRESETS: Record<
+  string,
+  {
+    label: string;
+    baseUrlPlaceholder: string;
+    defaultModel: string;
+    suggestedModels: { id: string; label: string }[];
+    requiresKey: boolean;
+  }
+> = {
+  gemini: {
+    label: "Google Gemini (Đa phương thức PDF/Ảnh)",
+    baseUrlPlaceholder: "https://generativelanguage.googleapis.com/v1beta",
+    defaultModel: "gemini-3.5-flash-lite",
+    suggestedModels: [
+      { id: "gemini-3.5-flash-lite", label: "Flash-Lite — Nhanh & tiết kiệm (gemini-3.5-flash-lite)" },
+      { id: "gemini-4-neon", label: "Neon — Đa phương thức cân bằng (gemini-4-neon)" },
+      { id: "gemini-4-hydrogen", label: "Hydrogen — Suy luận chuyên sâu (gemini-4-hydrogen)" },
+      { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash (gemini-2.5-flash)" },
+      { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro (gemini-2.5-pro)" },
+    ],
+    requiresKey: true,
+  },
+  deepseek: {
+    label: "DeepSeek (OpenAI-compatible)",
+    baseUrlPlaceholder: "https://api.deepseek.com/v1",
+    defaultModel: "deepseek-chat",
+    suggestedModels: [
+      { id: "deepseek-chat", label: "DeepSeek Chat V3 (deepseek-chat)" },
+      { id: "deepseek-reasoner", label: "DeepSeek Reasoner R1 (deepseek-reasoner)" },
+    ],
+    requiresKey: true,
+  },
+  groq: {
+    label: "Groq (Tốc độ cao)",
+    baseUrlPlaceholder: "https://api.groq.com/openai/v1",
+    defaultModel: "llama-3.3-70b-versatile",
+    suggestedModels: [
+      { id: "llama-3.3-70b-versatile", label: "Llama 3.3 70B (llama-3.3-70b-versatile)" },
+      { id: "llama-3.1-8b-instant", label: "Llama 3.1 8B Instant (llama-3.1-8b-instant)" },
+    ],
+    requiresKey: true,
+  },
+  openai_compatible: {
+    label: "OpenAI / OpenRouter / Tùy chỉnh",
+    baseUrlPlaceholder: "https://api.openai.com/v1",
+    defaultModel: "gpt-4o-mini",
+    suggestedModels: [
+      { id: "gpt-4o-mini", label: "GPT-4o Mini (gpt-4o-mini)" },
+      { id: "gpt-4.1-mini", label: "GPT-4.1 Mini (gpt-4.1-mini)" },
+      { id: "gpt-4.1", label: "GPT-4.1 (gpt-4.1)" },
+      { id: "gpt-4o", label: "GPT-4o (gpt-4o)" },
+    ],
+    requiresKey: true,
+  },
+  ollama: {
+    label: "Ollama (Chạy cục bộ — dữ liệu không ra khỏi máy)",
+    baseUrlPlaceholder: "http://127.0.0.1:11434/v1",
+    defaultModel: "qwen2.5:7b",
+    suggestedModels: [
+      { id: "qwen2.5:7b", label: "Qwen 2.5 7B (qwen2.5:7b)" },
+      { id: "qwen2.5:14b", label: "Qwen 2.5 14B (qwen2.5:14b)" },
+      { id: "llama3.1:8b", label: "Llama 3.1 8B (llama3.1:8b)" },
+      { id: "gemma2:9b", label: "Gemma 2 9B (gemma2:9b)" },
+    ],
+    requiresKey: false,
+  },
+};
+
+const DEFAULT_AI_VIEW: AiConfigView = {
+  ai_provider: "gemini",
+  ai_base_url: "",
+  ai_model: "gemini-3.5-flash-lite",
+  ai_confirm_before_write: true,
+  ai_max_file_mb: 15,
+  ai_max_pdf_pages: 20,
+  has_api_key: false,
+  saved_providers: [],
+};
 
 function normalizeApiUrl(raw: string): string {
   const trimmed = raw.trim();
@@ -177,6 +260,20 @@ function App() {
   const [loadingCheckpoints, setLoadingCheckpoints] = useState(false);
   const [undoingId, setUndoingId] = useState<string | null>(null);
 
+  // Wave 2A: BYOK AI Settings & DPAPI Vault
+  const [aiConfig, setAiConfig] = useState<AiConfigView>(DEFAULT_AI_VIEW);
+  const [savedAiConfig, setSavedAiConfig] = useState<AiConfigView>(DEFAULT_AI_VIEW);
+  const [draftAiKey, setDraftAiKey] = useState("");
+  const [savingAiConfig, setSavingAiConfig] = useState(false);
+  const [testingAi, setTestingAi] = useState(false);
+  const [fetchedAiModels, setFetchedAiModels] = useState<string[]>([]);
+  const [loadingAiModels, setLoadingAiModels] = useState(false);
+  const [aiTestBanner, setAiTestBanner] = useState<{
+    ok: boolean;
+    message: string;
+    detail?: AiTestConnectionResult;
+  } | null>(null);
+
   const apiUrlError = validateApiUrl(config.kisor_api_url);
 
   const hasUnsavedDesktopChanges =
@@ -189,6 +286,15 @@ function App() {
     projectConfig.data_folder.trim() !== savedProjectConfig.data_folder.trim() ||
     projectConfig.template_folder.trim() !== savedProjectConfig.template_folder.trim() ||
     projectConfig.file_folder.trim() !== savedProjectConfig.file_folder.trim();
+
+  const hasUnsavedAiChanges =
+    draftAiKey.trim().length > 0 ||
+    aiConfig.ai_provider !== savedAiConfig.ai_provider ||
+    aiConfig.ai_base_url.trim() !== savedAiConfig.ai_base_url.trim() ||
+    aiConfig.ai_model.trim() !== savedAiConfig.ai_model.trim() ||
+    aiConfig.ai_confirm_before_write !== savedAiConfig.ai_confirm_before_write ||
+    aiConfig.ai_max_file_mb !== savedAiConfig.ai_max_file_mb ||
+    aiConfig.ai_max_pdf_pages !== savedAiConfig.ai_max_pdf_pages;
 
   const addToast = (type: ToastItem["type"], message: string) => {
     const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -203,7 +309,8 @@ function App() {
   };
 
   const hasUnsavedRef = useRef<boolean>(false);
-  hasUnsavedRef.current = hasUnsavedDesktopChanges || hasUnsavedProjectChanges;
+  hasUnsavedRef.current =
+    hasUnsavedDesktopChanges || hasUnsavedProjectChanges || hasUnsavedAiChanges;
   const forceCloseRef = useRef<boolean>(false);
 
   // Warn when closing app (Tauri native async ask + browser beforeunload)
@@ -247,9 +354,14 @@ function App() {
   useEffect(() => {
     const init = async () => {
       try {
-        const cfg = await api.getSettings();
+        const [cfg, aiCfg] = await Promise.all([
+          api.getSettings(),
+          api.aiGetConfig().catch(() => DEFAULT_AI_VIEW),
+        ]);
         setConfig(cfg);
         setSavedConfig(cfg);
+        setAiConfig(aiCfg);
+        setSavedAiConfig(aiCfg);
       } catch (e) {
         console.error("Init settings error:", e);
       }
@@ -257,6 +369,133 @@ function App() {
     };
     init();
   }, []);
+
+  const loadAiConfig = async () => {
+    try {
+      const aiCfg = await api.aiGetConfig();
+      setAiConfig(aiCfg);
+      setSavedAiConfig(aiCfg);
+    } catch (e) {
+      console.error("Load AI config error:", e);
+    }
+  };
+
+  const handleSaveAiConfig = async () => {
+    setSavingAiConfig(true);
+    try {
+      const updated = await api.aiSaveConfig({
+        ai_provider: aiConfig.ai_provider,
+        ai_base_url: aiConfig.ai_base_url.trim(),
+        ai_model:
+          aiConfig.ai_model.trim() ||
+          AI_PROVIDER_PRESETS[aiConfig.ai_provider]?.defaultModel ||
+          "gemini-3.5-flash-lite",
+        ai_confirm_before_write: aiConfig.ai_confirm_before_write,
+        ai_max_file_mb: Number(aiConfig.ai_max_file_mb) || 15,
+        ai_max_pdf_pages: Number(aiConfig.ai_max_pdf_pages) || 20,
+        api_key: draftAiKey.trim() ? draftAiKey.trim() : null,
+      });
+      setAiConfig(updated);
+      setSavedAiConfig(updated);
+      setDraftAiKey("");
+      addToast(
+        "success",
+        draftAiKey.trim()
+          ? "Đã mã hóa API Key (Windows DPAPI) và lưu cấu hình AI!"
+          : "Đã lưu cấu hình Trợ lý AI!"
+      );
+    } catch (e: any) {
+      addToast("error", `Lỗi lưu cấu hình AI: ${e}`);
+    } finally {
+      setSavingAiConfig(false);
+    }
+  };
+
+  const handleClearAiKey = async () => {
+    const label =
+      AI_PROVIDER_PRESETS[aiConfig.ai_provider]?.label || aiConfig.ai_provider;
+    const confirmed = await ask(
+      `Xóa API Key đã lưu trong DPAPI Vault cho '${label}'?`,
+      { title: "Xác nhận xóa API Key", kind: "warning" }
+    );
+    if (!confirmed) return;
+    try {
+      const updated = await api.aiClearApiKey(aiConfig.ai_provider);
+      setAiConfig((prev) => ({
+        ...prev,
+        has_api_key: updated.saved_providers.includes(prev.ai_provider),
+        saved_providers: updated.saved_providers,
+      }));
+      setSavedAiConfig((prev) => ({
+        ...prev,
+        has_api_key: updated.saved_providers.includes(prev.ai_provider),
+        saved_providers: updated.saved_providers,
+      }));
+      setDraftAiKey("");
+      setAiTestBanner(null);
+      addToast("info", `Đã xóa API Key của ${label}.`);
+    } catch (e: any) {
+      addToast("error", `Lỗi xóa API Key: ${e}`);
+    }
+  };
+
+  const handleTestAiConnection = async () => {
+    setTestingAi(true);
+    setAiTestBanner(null);
+    try {
+      const res = await api.aiTestConnection({
+        ai_provider: aiConfig.ai_provider,
+        ai_base_url: aiConfig.ai_base_url.trim(),
+        ai_model:
+          aiConfig.ai_model.trim() ||
+          AI_PROVIDER_PRESETS[aiConfig.ai_provider]?.defaultModel ||
+          "",
+        api_key: draftAiKey.trim() ? draftAiKey.trim() : null,
+      });
+      setAiTestBanner({
+        ok: true,
+        message: `Kết nối thành công tới ${res.model} (${res.latency_ms} ms) — Phản hồi: "${res.reply}"`,
+        detail: res,
+      });
+      addToast("success", `Kết nối AI (${res.model}) thành công!`);
+    } catch (e: any) {
+      setAiTestBanner({
+        ok: false,
+        message: `${e}`,
+      });
+      addToast("error", `Kiểm tra kết nối AI thất bại: ${e}`);
+    } finally {
+      setTestingAi(false);
+    }
+  };
+
+  const handleFetchAiModels = async () => {
+    setLoadingAiModels(true);
+    try {
+      const res = await api.aiListModels({
+        ai_provider: aiConfig.ai_provider,
+        ai_base_url: aiConfig.ai_base_url.trim(),
+        api_key: draftAiKey.trim() ? draftAiKey.trim() : null,
+      });
+      setFetchedAiModels(res.models || []);
+      if (res.models && res.models.length > 0) {
+        if (!res.models.includes(aiConfig.ai_model)) {
+          const preferred =
+            res.models.find((m) => m === "gemini-3.5-flash-lite") ||
+            res.models.find((m) => m.includes("flash")) ||
+            res.models[0];
+          setAiConfig((prev) => ({ ...prev, ai_model: preferred }));
+        }
+        addToast("success", `Đã tải ${res.models.length} model khả dụng từ API!`);
+      } else {
+        addToast("warn", "API không trả về danh sách model nào.");
+      }
+    } catch (e: any) {
+      addToast("error", `Lỗi tải danh sách model: ${e}`);
+    } finally {
+      setLoadingAiModels(false);
+    }
+  };
 
   const loadProjectConfigFromApi = async () => {
     try {
@@ -1077,6 +1316,7 @@ function App() {
             onClick={() => {
               setActiveTab("settings");
               loadCheckpoints();
+              loadAiConfig();
             }}
             title="Cài đặt"
           >
@@ -2778,6 +3018,367 @@ function App() {
                       {savingDesktop ? "Đang lưu..." : "Lưu Giao Diện"}
                     </button>
                   </div>
+                </div>
+
+                {/* Card: Trợ Lý AI (BYOK — Windows DPAPI) */}
+                <div className="panel-card" style={{ marginBottom: 0 }}>
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      marginBottom: "12px",
+                      flexWrap: "wrap",
+                      gap: "8px",
+                    }}
+                  >
+                    <h3 style={{ margin: 0, display: "flex", alignItems: "center", gap: "8px" }}>
+                      <KeyRound size={17} /> Trợ Lý AI (BYOK)
+                    </h3>
+                    <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                      <span
+                        style={{
+                          fontSize: "0.75rem",
+                          padding: "2px 8px",
+                          borderRadius: "999px",
+                          fontWeight: 600,
+                          background:
+                            aiConfig.ai_provider === "ollama"
+                              ? "rgba(22, 163, 74, 0.14)"
+                              : "rgba(217, 119, 6, 0.14)",
+                          color: aiConfig.ai_provider === "ollama" ? "#15803d" : "#b45309",
+                        }}
+                      >
+                        {aiConfig.ai_provider === "ollama" ? "Offline / Nội bộ" : "Cloud API"}
+                      </span>
+                      {hasUnsavedAiChanges && <span className="badge-unsaved">Chưa lưu</span>}
+                    </div>
+                  </div>
+
+                  <div className="form-group">
+                    <label>Nhà cung cấp AI (Provider)</label>
+                    <select
+                      className="text-input"
+                      value={aiConfig.ai_provider}
+                      onChange={(e) => {
+                        const nextProv = e.target.value;
+                        const preset = AI_PROVIDER_PRESETS[nextProv];
+                        setAiTestBanner(null);
+                        setFetchedAiModels([]);
+                        setAiConfig((prev) => ({
+                          ...prev,
+                          ai_provider: nextProv,
+                          ai_base_url: "",
+                          ai_model: preset?.defaultModel || "",
+                          has_api_key: prev.saved_providers.includes(nextProv),
+                        }));
+                      }}
+                    >
+                      {Object.entries(AI_PROVIDER_PRESETS).map(([key, info]) => (
+                        <option key={key} value={key}>
+                          {info.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
+                      gap: "12px",
+                      marginTop: "12px",
+                    }}
+                  >
+                    <div className="form-group">
+                      <div
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          marginBottom: "4px",
+                        }}
+                      >
+                        <label style={{ marginBottom: 0 }}>Chọn nhanh Model</label>
+                        <button
+                          type="button"
+                          className="secondary-btn"
+                          style={{ padding: "2px 8px", fontSize: "0.74rem" }}
+                          onClick={handleFetchAiModels}
+                          disabled={loadingAiModels || !apiStatus?.ok}
+                          title="Truy vấn trực tiếp danh sách model khả dụng từ API Key hiện tại"
+                        >
+                          <RotateCw size={12} />
+                          {loadingAiModels ? "Đang tải..." : "Tải DS từ API"}
+                        </button>
+                      </div>
+                      <select
+                        className="text-input"
+                        value={
+                          fetchedAiModels.length > 0
+                            ? fetchedAiModels.includes(aiConfig.ai_model)
+                              ? aiConfig.ai_model
+                              : "__custom__"
+                            : (
+                                AI_PROVIDER_PRESETS[aiConfig.ai_provider]?.suggestedModels || []
+                              ).some((m) => m.id === aiConfig.ai_model)
+                            ? aiConfig.ai_model
+                            : "__custom__"
+                        }
+                        onChange={(e) => {
+                          if (e.target.value !== "__custom__") {
+                            setAiTestBanner(null);
+                            setAiConfig((prev) => ({ ...prev, ai_model: e.target.value }));
+                          }
+                        }}
+                      >
+                        {fetchedAiModels.length > 0
+                          ? fetchedAiModels.map((m) => (
+                              <option key={m} value={m}>
+                                {m}
+                              </option>
+                            ))
+                          : (
+                              AI_PROVIDER_PRESETS[aiConfig.ai_provider]?.suggestedModels || []
+                            ).map((m) => (
+                              <option key={m.id} value={m.id}>
+                                {m.label}
+                              </option>
+                            ))}
+                        <option value="__custom__">-- Nhập mã model tùy chỉnh bên dưới --</option>
+                      </select>
+                      <input
+                        type="text"
+                        className="text-input"
+                        style={{ marginTop: "6px" }}
+                        value={aiConfig.ai_model}
+                        onChange={(e) => {
+                          setAiTestBanner(null);
+                          setAiConfig((prev) => ({ ...prev, ai_model: e.target.value }));
+                        }}
+                        placeholder={
+                          AI_PROVIDER_PRESETS[aiConfig.ai_provider]?.defaultModel || ""
+                        }
+                      />
+                    </div>
+
+                    <div className="form-group">
+                      <label>Base URL (Để trống = Mặc định)</label>
+                      <input
+                        type="text"
+                        className="text-input"
+                        value={aiConfig.ai_base_url}
+                        onChange={(e) => {
+                          setAiTestBanner(null);
+                          setAiConfig((prev) => ({ ...prev, ai_base_url: e.target.value }));
+                        }}
+                        placeholder={
+                          AI_PROVIDER_PRESETS[aiConfig.ai_provider]?.baseUrlPlaceholder || ""
+                        }
+                      />
+                    </div>
+                  </div>
+
+                  <div className="form-group" style={{ marginTop: "12px" }}>
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        marginBottom: "4px",
+                      }}
+                    >
+                      <label style={{ marginBottom: 0 }}>
+                        API Key{" "}
+                        {!AI_PROVIDER_PRESETS[aiConfig.ai_provider]?.requiresKey &&
+                          "(Không bắt buộc với Ollama)"}
+                      </label>
+                      <span
+                        style={{
+                          fontSize: "0.75rem",
+                          fontWeight: 600,
+                          color: aiConfig.saved_providers.includes(aiConfig.ai_provider)
+                            ? "#15803d"
+                            : "var(--text-muted, #6b7280)",
+                        }}
+                      >
+                        {aiConfig.saved_providers.includes(aiConfig.ai_provider)
+                          ? "✓ Đã lưu mã hóa (DPAPI)"
+                          : AI_PROVIDER_PRESETS[aiConfig.ai_provider]?.requiresKey
+                          ? "Chưa lưu Key"
+                          : "Local"}
+                      </span>
+                    </div>
+
+                    <div style={{ display: "flex", gap: "8px" }}>
+                      <input
+                        type="password"
+                        autoComplete="off"
+                        className="text-input"
+                        style={{ flex: 1 }}
+                        value={draftAiKey}
+                        onChange={(e) => {
+                          setAiTestBanner(null);
+                          setDraftAiKey(e.target.value);
+                        }}
+                        placeholder={
+                          aiConfig.saved_providers.includes(aiConfig.ai_provider)
+                            ? "Đã lưu Key trong DPAPI Vault — nhập mới nếu muốn thay đổi..."
+                            : AI_PROVIDER_PRESETS[aiConfig.ai_provider]?.requiresKey
+                            ? "Nhập API Key của bạn (sẽ mã hóa bằng Windows DPAPI)..."
+                            : "Để trống nếu Ollama chạy nội bộ không đặt mật khẩu"
+                        }
+                      />
+                      {aiConfig.saved_providers.includes(aiConfig.ai_provider) && (
+                        <button
+                          type="button"
+                          className="secondary-btn"
+                          style={{ color: "#dc2626" }}
+                          onClick={handleClearAiKey}
+                          title="Xóa API Key của nhà cung cấp này khỏi ai_vault.dat"
+                        >
+                          <Trash2 size={14} /> Xóa Key
+                        </button>
+                      )}
+                    </div>
+
+                    <span className="field-hint">
+                      🔒 <strong>Ghi chú DPAPI:</strong> Key được mã hóa bằng{" "}
+                      <code>Windows DPAPI</code> gắn với tài khoản Windows hiện tại (lưu tại{" "}
+                      <code>ai_vault.dat</code>, không lưu chữ thường). Đổi máy hoặc đổi tài khoản
+                      Windows sẽ cần nhập lại key.
+                    </span>
+                  </div>
+
+                  {aiConfig.ai_provider !== "ollama" && (
+                    <div
+                      className="field-hint"
+                      style={{
+                        marginTop: "10px",
+                        padding: "8px 10px",
+                        borderRadius: "8px",
+                        border: "1px solid rgba(217, 119, 6, 0.35)",
+                        background: "rgba(217, 119, 6, 0.07)",
+                      }}
+                    >
+                      ⚠️ <strong>Lưu ý dữ liệu nhạy cảm:</strong> Khi dùng tính năng đọc file/rà soát
+                      bằng Cloud AI, nội dung gửi đi sẽ truyền trực tiếp tới máy chủ của nhà cung cấp
+                      theo key của bạn. Với hồ sơ mật không được rời khỏi máy, hãy chọn{" "}
+                      <strong>Ollama (Chạy cục bộ)</strong>.
+                    </div>
+                  )}
+
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))",
+                      gap: "12px",
+                      marginTop: "12px",
+                    }}
+                  >
+                    <div className="form-group">
+                      <label>Giới hạn file tối đa (MB)</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={100}
+                        className="text-input"
+                        value={aiConfig.ai_max_file_mb}
+                        onChange={(e) =>
+                          setAiConfig((prev) => ({
+                            ...prev,
+                            ai_max_file_mb: Math.max(1, Number(e.target.value) || 15),
+                          }))
+                        }
+                      />
+                    </div>
+                    <div className="form-group">
+                      <label>Giới hạn trang PDF tối đa</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={200}
+                        className="text-input"
+                        value={aiConfig.ai_max_pdf_pages}
+                        onChange={(e) =>
+                          setAiConfig((prev) => ({
+                            ...prev,
+                            ai_max_pdf_pages: Math.max(1, Number(e.target.value) || 20),
+                          }))
+                        }
+                      />
+                    </div>
+                  </div>
+
+                  <label
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "8px",
+                      marginTop: "10px",
+                      fontSize: "0.84rem",
+                      cursor: "pointer",
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={aiConfig.ai_confirm_before_write}
+                      onChange={(e) =>
+                        setAiConfig((prev) => ({
+                          ...prev,
+                          ai_confirm_before_write: e.target.checked,
+                        }))
+                      }
+                    />
+                    Luôn hỏi xác nhận trước khi AI sửa file Excel / Word (Khuyên bật)
+                  </label>
+
+                  <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", marginTop: "14px" }}>
+                    <button
+                      type="button"
+                      className="primary-btn"
+                      onClick={handleSaveAiConfig}
+                      disabled={!hasUnsavedAiChanges || savingAiConfig}
+                    >
+                      {savingAiConfig ? "Đang lưu..." : "Lưu Cấu Hình AI"}
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary-btn"
+                      onClick={handleTestAiConnection}
+                      disabled={testingAi || !apiStatus?.ok}
+                    >
+                      <Wifi size={15} />
+                      {testingAi ? "Đang kiểm tra..." : "Kiểm tra kết nối AI"}
+                    </button>
+                  </div>
+
+                  {aiTestBanner && (
+                    <div
+                      className={`conn-banner ${aiTestBanner.ok ? "ok" : "err"}`}
+                      style={{ marginTop: "12px", display: "block" }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                        {aiTestBanner.ok ? <CheckCircle size={16} /> : <XCircle size={16} />}
+                        <span>{aiTestBanner.message}</span>
+                      </div>
+                      {aiTestBanner.detail && (
+                        <div style={{ marginTop: "6px", fontSize: "0.78rem", opacity: 0.88 }}>
+                          Tokens: <strong>{aiTestBanner.detail.prompt_tokens}</strong> in +{" "}
+                          <strong>{aiTestBanner.detail.completion_tokens}</strong> out ={" "}
+                          <strong>{aiTestBanner.detail.total_tokens}</strong> tổng • Chi phí ước
+                          tính:{" "}
+                          <strong>
+                            {!aiTestBanner.detail.is_cloud
+                              ? "$0 (Chạy cục bộ)"
+                              : aiTestBanner.detail.cost_known
+                              ? `$${aiTestBanner.detail.estimated_cost_usd.toFixed(6)}`
+                              : "Chưa có bảng giá tham khảo"}
+                          </strong>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Card: Quản lý Bản Sao Lưu & Hoàn Tác (Checkpoint) */}

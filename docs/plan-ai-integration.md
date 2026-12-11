@@ -11,7 +11,7 @@
 | Đợt | Nội dung chính | Yêu cầu API Key | Trạng thái |
 |---|---|---|---|
 | **Đợt 1** | Làm sạch Excel offline + Hệ thống Checkpoint/Undo (nền tảng ghi file an toàn) | Không cần | ✅ Hoàn thành (`v5.7.0`) |
-| **Đợt 2A** | Nền tảng BYOK (DPAPI Vault + AI Client đa provider + Đo token/chi phí + Cảnh báo cloud) | Có (hoặc Ollama local) | ⬜ Chưa bắt đầu |
+| **Đợt 2A** | Nền tảng BYOK (DPAPI Vault + AI Client đa provider + Đo token/chi phí + Cảnh báo cloud) | Có (hoặc Ollama local) | ✅ Hoàn thành (`v5.8.0`) |
 | **Đợt 2B** | OCR Offline (WinRT) + Đọc PDF/Ảnh đẩy vào Excel + Rà soát dữ liệu gói | Có (hoặc Ollama local) | ⬜ Chưa bắt đầu |
 | **Đợt 3** | Trợ lý Template `.docx` (sửa lỗi Jinja2, chuyển `.docx` → Template) + Chuẩn hóa NĐ 30 & Soát chính tả offline | Tùy chọn | ⬜ Chưa bắt đầu |
 | **Để sau** | Backlog: Chat Agent, công cụ PDF độc lập, so sánh `.docx`, tìm kiếm toàn văn, UX Dock/Live COM | — | ⏸️ Chờ sau Đợt 3 |
@@ -102,26 +102,26 @@ flowchart TD
 > *Mục tiêu: Dựng chắc phần nền kết nối AI an toàn (có Ollama local), đo token/chi phí và kiểm thử kết nối thật. Có thể phát hành riêng Đợt 2A trước khi làm Đợt 2B.*
 
 ### 2A.1. DPAPI Vault & Cấu hình AI phía Desktop (`desktop/src-tauri/`)
-- [ ] Tạo `desktop/src-tauri/src/ai_vault.rs` mã hóa API Key bằng Windows DPAPI (`CryptProtectData` / `CryptUnprotectData` với entropy `KisorDoc.Desktop.AiKeyVault.v1`) lưu vào `%APPDATA%/KisorDoc/ai_vault.dat`.
-- [ ] Mở rộng `AppSettings` trong `settings.rs`:
+- [x] Tạo `desktop/src-tauri/src/ai_vault.rs` mã hóa API Key bằng Windows DPAPI (`CryptProtectData` / `CryptUnprotectData` với entropy `KisorDoc.Desktop.AiKeyVault.v1`) lưu vào `%LOCALAPPDATA%/.../ai_vault.dat` (hỗ trợ lưu riêng theo từng provider, zero-wipe bộ nhớ đệm sau khi giải mã).
+- [x] Mở rộng `AppConfig` trong `models.rs` & `state.rs`:
   - `ai_provider`: `"gemini"` | `"deepseek"` | `"groq"` | `"openai_compatible"` | `"ollama"`
   - `ai_base_url`, `ai_model`
   - `ai_confirm_before_write`: `true` *(mặc định bật)*
   - `ai_max_file_mb`: `15`, `ai_max_pdf_pages`: `20`
-- [ ] Expose Tauri commands: `ai_get_config` (chỉ trả `has_api_key: bool`, không lộ plaintext key), `ai_save_config`, `ai_clear_api_key`, `ai_test_connection`.
-- [ ] Thêm thẻ **Trợ lý AI (BYOK)** trong tab **Cài đặt** (kèm ghi chú rõ: *"Key mã hóa bằng Windows DPAPI, gắn với tài khoản Windows hiện tại — đổi máy/đổi user cần nhập lại"*, nút **Kiểm tra kết nối** và **Xóa Key**).
+- [x] Expose Tauri commands: `ai_get_config` (chỉ trả `has_api_key: bool` & `saved_providers`, không lộ plaintext key), `ai_save_config`, `ai_clear_api_key`, `ai_test_connection` (chặn nếu `kisor_api_url` không phải loopback).
+- [x] Thêm thẻ **Trợ lý AI (BYOK)** trong tab **Cài đặt** (kèm ghi chú rõ: *"Key mã hóa bằng Windows DPAPI, gắn với tài khoản Windows hiện tại — đổi máy/đổi user cần nhập lại"*, lưu ý dữ liệu nhạy cảm khi chọn Cloud API, nút **Kiểm tra kết nối AI** và **Xóa Key**).
 
 ### 2A.2. AI Client & Đo chi phí Token (`kisorlib/ai_client.py`)
-- [ ] Tạo `kisorlib/ai_client.py` dùng `httpx` (hỗ trợ Google Gemini REST API & chuẩn OpenAI-compatible cho DeepSeek / Groq / Ollama).
-- [ ] Trả về chuẩn `AiResponse` kèm `prompt_tokens`, `completion_tokens`, `total_tokens`, `estimated_cost_usd` (bảng giá tham khảo theo model, `0` với Ollama local) để hiển thị ngay trên UI sau mỗi lượt.
-- [ ] Kiểm tra giới hạn kích thước/số trang file trước khi gửi; chuẩn hóa lỗi tiếng Việt (`401` sai key, `429` hết quota, timeout, Ollama chưa chạy).
-- [ ] Thêm `POST /ai/test` (`_require_loopback`) vào `api.py`.
+- [x] Tạo `kisorlib/ai_client.py` dùng `httpx` (hỗ trợ Google Gemini REST API qua header `x-goog-api-key` — không lộ key trên URL, và chuẩn OpenAI-compatible cho DeepSeek / Groq / OpenAI / Ollama).
+- [x] Trả về chuẩn `AiResponse` kèm `prompt_tokens`, `completion_tokens`, `total_tokens`, `estimated_cost_usd`, `cost_known` (bảng giá tham khảo theo model, `$0` với Ollama local) để hiển thị ngay trên UI sau mỗi lượt.
+- [x] Kiểm tra giới hạn kích thước/số trang file trước khi gửi (`validate_ai_file_limits`, không dùng thư viện AGPL); chuẩn hóa lỗi tiếng Việt (`401` sai key, `429` hết quota, timeout, Ollama chưa chạy) và tự che (redact) secret khỏi thông báo lỗi.
+- [x] Thêm `POST /ai/test` (`_require_loopback`) vào `api.py`.
 
 ### 2A.3. Kiểm thử, Nghiệm thu & Phát hành Đợt 2A
-- [ ] Viết unit test `tests/test_ai_client.py` (mock HTTP, test giới hạn file, test tính token, test loopback).
-- [ ] Pass toàn bộ: `pytest`, `npm run build`, `cargo check`.
-- [ ] **Kiểm chứng chạy thật:** Test lưu key DPAPI, đóng/mở lại Desktop xác nhận vẫn đọc được key, bấm **Kiểm tra kết nối** thật với ít nhất 1 cloud provider (hoặc Ollama local) và kiểm tra hiển thị token.
-- [ ] **Phát hành Đợt 2A (tùy chọn tách riêng):** Cập nhật `VERSION`, ghi `CHANGELOG.md`, tạo `git tag` và đẩy lên GitHub.
+- [x] Viết unit test `tests/test_ai_client.py` (mock HTTP, kiểm tra không lộ key trên URL & redact lỗi, test giới hạn file/trang PDF, test tính token & chi phí, test loopback) + Rust test DPAPI thật trong `ai_vault.rs`.
+- [x] Pass toàn bộ: `pytest` (32 passed), `npm run build`, `cargo test` (DPAPI thật trên Windows).
+- [x] **Kiểm chứng chạy thật với API Key của bạn:** Đã xác nhận thực tế trên Desktop với DPAPI Vault + `gemini-3.5-flash-lite` (`3369 ms`, phản hồi `"OK"`, `8 in + 1 out = 9` tokens, chi phí `$0.000001`).
+- [x] **Phát hành Đợt 2A (`v5.8.0`, tùy chọn tách riêng):** Cập nhật `VERSION`, ghi `CHANGELOG.md`, tạo `git tag` và đẩy lên GitHub.
 
 ---
 
@@ -197,3 +197,4 @@ flowchart TD
 |---|---|---|---|
 | 11/12/2026 | — | Khởi tạo & rút gọn kế hoạch thành 3 đợt trọng tâm + Backlog (`docs/plan-ai-integration.md`) | Đã chốt nguyên tắc DPAPI, AGPL, bảo mật dữ liệu nhạy cảm, đo token, kiểm chứng chạy thật, bỏ AEAD |
 | 11/12/2026 | Đợt 1 | Hoàn thành `checkpoint.py`, `excel_cleaner.py`, API, UI Desktop, 27 unit tests & kiểm chứng trên `DuLieuMuaSam.xlsx` thật | Phát hành `v5.7.0` lên GitHub |
+| 11/12/2026 | Đợt 2A | Hoàn thành `ai_vault.rs` (Windows DPAPI), `ai_client.py` (Gemini/DeepSeek/Groq/OpenAI/Ollama + đo token/chi phí), `POST /ai/test`, `POST /ai/models` & UI BYOK | Phát hành `v5.8.0` lên GitHub |

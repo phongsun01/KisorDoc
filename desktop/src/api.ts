@@ -4,6 +4,47 @@ export interface AppConfig {
   kisor_api_url: string;
   output_dir: string;
   theme?: string;
+  ai_provider?: string;
+  ai_base_url?: string;
+  ai_model?: string;
+  ai_confirm_before_write?: boolean;
+  ai_max_file_mb?: number;
+  ai_max_pdf_pages?: number;
+}
+
+export interface AiConfigView {
+  ai_provider: string;
+  ai_base_url: string;
+  ai_model: string;
+  ai_confirm_before_write: boolean;
+  ai_max_file_mb: number;
+  ai_max_pdf_pages: number;
+  has_api_key: boolean;
+  saved_providers: string[];
+}
+
+export interface AiSaveConfigPayload {
+  ai_provider: string;
+  ai_base_url: string;
+  ai_model: string;
+  ai_confirm_before_write: boolean;
+  ai_max_file_mb: number;
+  ai_max_pdf_pages: number;
+  api_key?: string | null;
+}
+
+export interface AiTestConnectionResult {
+  ok: boolean;
+  provider: string;
+  model: string;
+  reply: string;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  estimated_cost_usd: number;
+  cost_known: boolean;
+  is_cloud: boolean;
+  latency_ms: number;
 }
 
 export interface KisorProjectConfig {
@@ -334,4 +375,24 @@ export const api = {
 
   getSettings: () => invoke<AppConfig>("get_settings"),
   saveSettings: (config: AppConfig) => invoke<void>("save_settings", { config }),
+
+  aiGetConfig: () => invoke<AiConfigView>("ai_get_config"),
+  aiSaveConfig: (payload: AiSaveConfigPayload) =>
+    invoke<AiConfigView>("ai_save_config", { payload }),
+  aiClearApiKey: (provider?: string | null) =>
+    invoke<AiConfigView>("ai_clear_api_key", { provider: provider ?? null }),
+  aiTestConnection: (payload: {
+    ai_provider: string;
+    ai_base_url: string;
+    ai_model: string;
+    api_key?: string | null;
+  }) => invoke<AiTestConnectionResult>("ai_test_connection", { payload }),
+  aiListModels: (payload: {
+    ai_provider: string;
+    ai_base_url: string;
+    api_key?: string | null;
+  }) =>
+    invoke<{ provider: string; models: string[] }>("ai_list_models", {
+      payload: { ...payload, ai_model: "" },
+    }),
 };

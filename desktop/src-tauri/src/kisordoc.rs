@@ -87,6 +87,15 @@ pub struct ExcelCleanApplyRequest {
     pub expected_sha256: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiTestRequest {
+    pub provider: String,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub model: String,
+}
+
 fn base_url(api_url: &str) -> String {
     api_url.trim().trim_end_matches('/').to_string()
 }
@@ -448,6 +457,62 @@ pub async fn excel_clean_apply(
         .send()
         .await
         .map_err(|e| AppError::Other(format!("Lỗi gọi /excel/clean-apply: {}", e)))?;
+    handle_response(resp).await
+}
+
+pub fn ensure_loopback_api_url(api_url: &str) -> Result<(), AppError> {
+    let parsed = url::Url::parse(&base_url(api_url))
+        .map_err(|e| AppError::Validation(format!("KisorDoc API URL không hợp lệ: {}", e)))?;
+    let host = parsed.host_str().unwrap_or("").to_lowercase();
+    if !matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1" | "[::1]") {
+        return Err(AppError::Validation(
+            "Vì lý do bảo mật, các tính năng AI chỉ truyền API Key tới KisorDoc API chạy cục bộ (127.0.0.1 / localhost).".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+pub async fn ai_test_connection(
+    client: &reqwest::Client,
+    api_url: &str,
+    req: &AiTestRequest,
+    api_key: Option<&str>,
+) -> Result<serde_json::Value, AppError> {
+    ensure_loopback_api_url(api_url)?;
+    let url = format!("{}/ai/test", base_url(api_url));
+    let mut builder = client.post(&url).json(req);
+    if let Some(k) = api_key {
+        let trimmed = k.trim();
+        if !trimmed.is_empty() {
+            builder = builder.header("X-AI-API-Key", trimmed);
+        }
+    }
+    let resp = builder
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi gọi /ai/test: {}", e)))?;
+    handle_response(resp).await
+}
+
+pub async fn ai_list_models(
+    client: &reqwest::Client,
+    api_url: &str,
+    req: &AiTestRequest,
+    api_key: Option<&str>,
+) -> Result<serde_json::Value, AppError> {
+    ensure_loopback_api_url(api_url)?;
+    let url = format!("{}/ai/models", base_url(api_url));
+    let mut builder = client.post(&url).json(req);
+    if let Some(k) = api_key {
+        let trimmed = k.trim();
+        if !trimmed.is_empty() {
+            builder = builder.header("X-AI-API-Key", trimmed);
+        }
+    }
+    let resp = builder
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi gọi /ai/models: {}", e)))?;
     handle_response(resp).await
 }
 

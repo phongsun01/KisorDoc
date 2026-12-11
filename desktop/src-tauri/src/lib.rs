@@ -1,3 +1,4 @@
+pub mod ai_vault;
 pub mod commands;
 pub mod errors;
 pub mod kisordoc;
@@ -69,6 +70,11 @@ pub fn run() {
             open_file,
             get_settings,
             save_settings,
+            ai_get_config,
+            ai_save_config,
+            ai_clear_api_key,
+            ai_test_connection,
+            ai_list_models,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

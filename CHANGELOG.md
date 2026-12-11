@@ -1,5 +1,14 @@
 # Changelog
 
+## [5.8.0] - 2026-12-11
+
+### Added
+- **Nền tảng Trợ lý AI BYOK & Windows DPAPI Vault — Đợt 2A (`desktop/src-tauri/src/ai_vault.rs`, `kisorlib/ai_client.py`, `api.py`, `desktop/`):**
+  - Mã hóa API Key bằng **Windows DPAPI** (`CryptProtectData` / `CryptUnprotectData` với entropy `KisorDoc.Desktop.AiKeyVault.v1`) vào `ai_vault.dat` theo từng nhà cung cấp, xóa sạch vùng nhớ tạm sau khi giải mã và không bao giờ trả plaintext key lên giao diện.
+  - Hỗ trợ `Google Gemini` (qua header `x-goog-api-key`, không lộ key trên URL), `DeepSeek`, `Groq`, `OpenAI-compatible` và `Ollama (Local)` kèm đo lường token (`prompt` / `completion` / `total`), ước tính chi phí USD, kiểm tra giới hạn dung lượng/số trang PDF (không dùng thư viện AGPL) và tự che secret khỏi mọi thông báo lỗi.
+  - Thêm endpoint `POST /ai/test` (`_require_loopback` ở cả Rust lẫn FastAPI) và thẻ cấu hình **Trợ Lý AI (BYOK)** trong tab **Cài đặt** (ghi chú DPAPI gắn với tài khoản Windows, lưu ý dữ liệu nhạy cảm với Cloud API, mặc định bật hỏi xác nhận trước khi sửa file).
+- **Tests (`tests/test_ai_client.py`, `ai_vault.rs`):** Bổ sung 5 unit test Python + 1 Rust DPAPI integration test thật trên Windows (tổng 32 pytest + cargo test pass).
+
 ## [5.7.0] - 2026-12-11
 
 ### Added

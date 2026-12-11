@@ -34,7 +34,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
@@ -1026,6 +1026,72 @@ def api_excel_clean_apply(body: ExcelCleanApplyRequest, request: Request):
         raise HTTPException(status_code=409, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Trợ lý AI BYOK — Đợt 2A (Kiểm tra kết nối & Đo Token, chỉ loopback)
+# ──────────────────────────────────────────────────────────────────────────────
+
+class AiTestRequest(BaseModel):
+    provider: str = "gemini"
+    base_url: str = ""
+    model:    str = ""
+
+
+@app.post("/ai/test", tags=["ai"])
+def api_ai_test_connection(
+    body: AiTestRequest,
+    request: Request,
+    x_ai_api_key: Optional[str] = Header(default=None, alias="X-AI-API-Key"),
+):
+    """
+    Kiểm tra kết nối BYOK tới nhà cung cấp AI (chỉ loopback).
+    Đọc API Key từ header X-AI-API-Key trong bộ nhớ, tuyệt đối không lưu hay ghi log.
+    """
+    _require_loopback(request)
+    try:
+        from kisorlib.ai_client import AiClientError, ping_ai_connection
+
+        return ping_ai_connection(
+            provider=body.provider,
+            api_key=x_ai_api_key or "",
+            base_url=body.base_url,
+            model=body.model,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        from kisorlib.ai_client import AiClientError
+
+        if isinstance(exc, AiClientError):
+            raise HTTPException(status_code=exc.status_code, detail=str(exc))
+        raise HTTPException(status_code=502, detail="Lỗi kiểm tra kết nối AI.")
+
+
+@app.post("/ai/models", tags=["ai"])
+def api_ai_list_models(
+    body: AiTestRequest,
+    request: Request,
+    x_ai_api_key: Optional[str] = Header(default=None, alias="X-AI-API-Key"),
+):
+    """Lấy danh sách model khả dụng trực tiếp từ nhà cung cấp AI (chỉ loopback)."""
+    _require_loopback(request)
+    try:
+        from kisorlib.ai_client import list_provider_models
+
+        return list_provider_models(
+            provider=body.provider,
+            api_key=x_ai_api_key or "",
+            base_url=body.base_url,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        from kisorlib.ai_client import AiClientError
+
+        if isinstance(exc, AiClientError):
+            raise HTTPException(status_code=exc.status_code, detail=str(exc))
+        raise HTTPException(status_code=502, detail="Lỗi tải danh sách model AI.")
 
 
 # ──────────────────────────────────────────────────────────────────────────────
