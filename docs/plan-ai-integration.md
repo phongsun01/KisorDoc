@@ -1,0 +1,199 @@
+# Kế hoạch nâng cấp KisorDoc: Làm sạch dữ liệu, Tích hợp AI (BYOK) & Trợ lý Template
+
+- **Ngày lập:** 11/12/2026 (Cập nhật rút gọn còn 3 đợt triển khai trọng tâm + Backlog)
+- **Tham chiếu kiến trúc:** `docs/docs-reverse-rainyai/` & `docs/docs-reverse-phan-mem-ho-tro-van-phong/`
+- **Mục tiêu:** Giải quyết dứt điểm các bài toán sát lõi sinh hồ sơ đấu thầu của KisorDoc theo thứ tự **dùng được ngay sau từng đợt**, không ôm đồm thành bộ phần mềm văn phòng cồng kềnh.
+
+---
+
+## Tổng quan tiến độ (3 Đợt trọng tâm — tách 2A & 2B)
+
+| Đợt | Nội dung chính | Yêu cầu API Key | Trạng thái |
+|---|---|---|---|
+| **Đợt 1** | Làm sạch Excel offline + Hệ thống Checkpoint/Undo (nền tảng ghi file an toàn) | Không cần | ✅ Hoàn thành (`v5.7.0`) |
+| **Đợt 2A** | Nền tảng BYOK (DPAPI Vault + AI Client đa provider + Đo token/chi phí + Cảnh báo cloud) | Có (hoặc Ollama local) | ⬜ Chưa bắt đầu |
+| **Đợt 2B** | OCR Offline (WinRT) + Đọc PDF/Ảnh đẩy vào Excel + Rà soát dữ liệu gói | Có (hoặc Ollama local) | ⬜ Chưa bắt đầu |
+| **Đợt 3** | Trợ lý Template `.docx` (sửa lỗi Jinja2, chuyển `.docx` → Template) + Chuẩn hóa NĐ 30 & Soát chính tả offline | Tùy chọn | ⬜ Chưa bắt đầu |
+| **Để sau** | Backlog: Chat Agent, công cụ PDF độc lập, so sánh `.docx`, tìm kiếm toàn văn, UX Dock/Live COM | — | ⏸️ Chờ sau Đợt 3 |
+
+> [!NOTE]
+> **Đã loại bỏ khỏi phạm vi (Out of Scope):** Tính năng **mã hóa tệp AEAD (Argon2 + ChaCha20-Poly1305)** bị bỏ hẳn vì hồ sơ đấu thầu không cần mã hóa kiểu này, rủi ro quên mật khẩu sẽ làm mất vĩnh viễn hồ sơ.
+
+---
+
+## Kiến trúc tổng thể (Đợt 1 → Đợt 3)
+
+```mermaid
+flowchart TD
+    subgraph Desktop ["KisorDoc Desktop (Tauri + React/Vite)"]
+        UI["React UI<br>(Cài đặt AI / Công cụ / Tạo hồ sơ)"]
+        VAULT["Rust DPAPI Vault<br>(Mã hóa API Key -> ai_vault.dat)"]
+        BRIDGE["Tauri Commands<br>(ai_settings, excel_clean, ai_extract, checkpoint)"]
+    end
+
+    subgraph Backend ["KisorDoc API (FastAPI 127.0.0.1:8000 - Loopback)"]
+        SNAP["kisorlib/checkpoint.py<br>(Sao lưu & Hoàn tác 1 click)"]
+        CLEAN["kisorlib/excel_cleaner.py<br>(Làm sạch & chuẩn hóa Excel offline)"]
+        ORCH["kisorlib/ai_client.py<br>(Gemini / DeepSeek / Groq / Ollama + Đo token)"]
+        FEAT["kisorlib/ai_extract.py & ai_template.py<br>(Đọc PDF/Ảnh, Rà soát gói, Sửa Template, NĐ 30)"]
+    end
+
+    LLM["AI Provider (BYOK)<br>Cloud LLM hoặc Ollama Local"]
+
+    UI <--> BRIDGE
+    BRIDGE --> VAULT
+    BRIDGE <-->|HTTP Loopback + X-AI-API-Key| ORCH
+    BRIDGE <-->|HTTP Loopback| CLEAN
+    CLEAN --> SNAP
+    FEAT --> SNAP
+    ORCH <--> LLM
+    ORCH <--> FEAT
+```
+
+---
+
+## Nguyên tắc kỹ thuật & bảo mật đã chốt trước khi code
+
+1. **BYOK & Loopback tuyệt đối:** Không có server trung gian; toàn bộ endpoint `/ai/*`, `/excel/*`, `/checkpoints/*` bắt buộc đi qua `_require_loopback`. API Key chỉ truyền qua header `X-AI-API-Key` trong bộ nhớ, tuyệt đối không ghi log.
+2. **Bảo vệ API Key bằng Windows DPAPI (`ai_vault.rs`):** Mã hóa bằng `CryptProtectData` với entropy riêng (`KisorDoc.Desktop.AiKeyVault.v1`). **Ghi chú bắt buộc trên UI:** *Key mã hóa gắn với tài khoản Windows hiện tại; đổi máy hoặc đổi tài khoản Windows sẽ cần nhập lại key.*
+3. **Checkpoint / Undo & Mặc định xác nhận trước khi ghi:**
+   - Mọi thao tác sửa `.xlsx` / `.docx` đều chụp bản sao lưu trước khi ghi và **mặc định bật hộp thoại xem trước & xác nhận** (ai muốn chạy nhanh có thể tự tắt trong Cài đặt).
+   - Lưu thêm dấu vết (`mtime` / `sha256`) của file ngay sau khi công cụ ghi xong; khi bấm **Hoàn tác**, nếu phát hiện file đã bị người dùng sửa tay mới hơn bản sao lưu thì **cảnh báo rõ và yêu cầu xác nhận** trước khi ghi đè.
+   - Thư mục lưu checkpoint do người dùng kiểm soát (mặc định trong thư mục cấu hình có thể mở thẳng), giới hạn dung lượng/số bản và có nút **Xóa toàn bộ bản sao lưu** (vì bản sao lưu chứa dữ liệu hồ sơ nhạy cảm).
+4. **Cảnh báo dữ liệu nhạy cảm nhất quán:** Với hồ sơ đấu thầu (nhất là hồ sơ bệnh viện chứa tên nhà thầu, MST, giá), **hiển thị cảnh báo rõ mỗi lần gửi file lên cloud LLM** (không ẩn vĩnh viễn sau một lần xác nhận) và gợi ý chuyển sang **Ollama local** nếu không muốn dữ liệu rời khỏi máy.
+5. **Kiểm soát chi phí & giới hạn file:** Giới hạn kích thước/số trang file gửi lên AI (mặc định tối đa `15 MB` / `20 trang`, có thể chỉnh) và hiển thị **số token + chi phí ước tính** sau mỗi lượt gọi.
+6. **Bản quyền thư viện PDF (tránh AGPL):** Không dùng `pymupdf` (giấy phép **AGPL** gây vướng nếu sau này đóng gói phát hành/thương mại); ưu tiên thư viện giấy phép mở thân thiện như `pypdf` / `pdfplumber` (MIT/BSD) để đọc text PDF điện tử.
+7. **Bắt buộc kiểm chứng chạy thật & phát hành từng đợt:** Không coi là xong nếu mới chỉ qua unit test giả lập — mỗi đợt đều có mục **thử thật trên file/gói thật**, sau đó nâng `VERSION`, ghi `CHANGELOG.md`, tạo tag và đẩy lên GitHub.
+
+---
+
+## Đợt 1 — Làm sạch Excel Offline & Hệ thống Checkpoint/Undo
+
+> *Mục tiêu: Không cần API Key, sửa ngay các lỗi đã gặp thực tế (ô giá dạng chuỗi `"2.521.105.560"` gây lỗi `|float`, ngày tháng lộn xộn, dòng trùng) và dựng nền tảng sao lưu/hoàn tác dùng chung cho mọi đợt sau.*
+
+### 1.1. Hệ thống Checkpoint / Hoàn tác (`kisorlib/checkpoint.py`)
+- [x] Tạo `kisorlib/checkpoint.py`:
+  - `create_checkpoint(paths, label, backup_dir)`: chụp nguyên file gốc `.xlsx`/`.docx` kèm metadata (`timestamp`, `label`, `files`, `size_bytes`, và ghi nhận `post_write_mtime` / `post_write_sha256` sau khi ghi).
+  - `restore_checkpoint(checkpoint_id, force=False)`: kiểm tra nếu file trên đĩa mới hơn hoặc đã bị sửa tay khác với thời điểm sau khi ghi thì trả cảnh báo yêu cầu xác nhận (`force=True`) trước khi ghi đè; báo lỗi rõ nếu file đang mở trong Excel/Word (`PermissionError`).
+  - `list_checkpoints()`, `delete_checkpoint(id)`, `clear_all_checkpoints()`, tự cắt tỉa theo giới hạn số bản/dung lượng (mặc định giữ 10 bản hoặc tối đa `100 MB`).
+- [x] Thêm `GET /checkpoints`, `POST /checkpoints/{id}/undo`, `DELETE /checkpoints/{id}` và `DELETE /checkpoints` (`_require_loopback`) vào `api.py`.
+- [x] Thêm mục quản lý **Bản sao lưu (Checkpoint)** trong tab **Cài đặt** (xem dung lượng đang chiếm, mở thư mục chứa, nút **Xóa tay**).
+
+### 1.2. Công cụ Làm sạch & Chuẩn hóa Excel Offline (`kisorlib/excel_cleaner.py`)
+- [x] Tạo `kisorlib/excel_cleaner.py` hỗ trợ chạy **xem trước (dry-run)** rồi mới **áp dụng** (tự chụp checkpoint trước khi ghi):
+  - Ép kiểu số thực cho các cột giá có mẫu rõ ràng (VD `"2.521.105.560"` / `"2,521,105,560 đ"` → số nguyên/thực chuẩn, giải quyết triệt để lỗi `|float`).
+  - Xóa khoảng trắng thừa đầu/cuối/kép trong ô text, phát hiện dòng/cột trống rác và phát hiện dòng trùng lặp theo cột khóa (VD `GoiThau_ID`, `Đăng tải TBMT`).
+  - Chuẩn hóa ngày tháng có mẫu rõ ràng (VD `2026-04-03`, `31/03/2026`) về `dd/MM/yyyy`, chuẩn hóa SĐT (10 số), CCCD (12 số), mã số thuế.
+  - **Nguyên tắc xử lý ô mơ hồ:** Với các giá trị mơ hồ không chắc định dạng (VD ngày `03/04/2026` khi cột lẫn định dạng US/VN, hoặc số `"1,5"` không rõ thập phân hay dấu phân cách nghìn), **bỏ qua không tự đoán** và đưa vào danh sách cảnh báo để người dùng tự kiểm tra/chỉnh tay.
+  - Chuyển đổi bảng mã cũ `TCVN3 (.VnTime) / VNI Windows → Unicode` cho dữ liệu copy từ văn bản cũ.
+- [x] Thêm `POST /excel/clean-preview` và `POST /excel/clean-apply` (`_require_loopback`) vào `api.py`.
+- [x] Tích hợp vào tab **Công cụ** của Desktop (`desktop/src/App.tsx`): chọn file/sheet Excel → bấm **Quét & Xem trước thay đổi** → xem bảng danh sách ô sẽ sửa + mục **Ô mơ hồ bị bỏ qua** → bấm **Xác nhận áp dụng** (kèm nút **Hoàn tác 1 click** + tự nạp lại dữ liệu KisorDoc).
+
+### 1.3. Kiểm thử, Nghiệm thu & Phát hành Đợt 1
+- [x] Viết unit test `tests/test_checkpoint.py` và `tests/test_excel_cleaner.py` (gồm test `PermissionError`, test cảnh báo file bị sửa tay mới hơn bản sao lưu, test ép kiểu giá, test bỏ qua ô ngày/số mơ hồ, test hoàn tác).
+- [x] Pass toàn bộ: `pytest` (26 passed), `npm run build`, `cargo check`.
+- [x] **Kiểm chứng chạy thật:** Đã quét thực tế cả 4 sheet dữ liệu (`GoiThau`, `KHLCNT`, `MuaSamNho`, `TCGTTD`) của `DuLieuMuaSam.xlsx`, thử ép kiểu `"2.521.105.560"` → `2521105560` trên bản sao dự án thật → xuất `.docx` (`0. Danh muc.A-MS26-04.docx`) thành công → bấm **Hoàn tác** khôi phục trùng khớp 100% byte gốc (`74.198` bytes).
+- [x] **Phát hành Đợt 1 (`v5.7.0`):** Cập nhật `VERSION`, ghi `CHANGELOG.md`, tạo `git tag` và đẩy lên GitHub.
+
+---
+
+## Đợt 2A — Nền tảng BYOK (DPAPI Vault, AI Client & Đo Token)
+
+> *Mục tiêu: Dựng chắc phần nền kết nối AI an toàn (có Ollama local), đo token/chi phí và kiểm thử kết nối thật. Có thể phát hành riêng Đợt 2A trước khi làm Đợt 2B.*
+
+### 2A.1. DPAPI Vault & Cấu hình AI phía Desktop (`desktop/src-tauri/`)
+- [ ] Tạo `desktop/src-tauri/src/ai_vault.rs` mã hóa API Key bằng Windows DPAPI (`CryptProtectData` / `CryptUnprotectData` với entropy `KisorDoc.Desktop.AiKeyVault.v1`) lưu vào `%APPDATA%/KisorDoc/ai_vault.dat`.
+- [ ] Mở rộng `AppSettings` trong `settings.rs`:
+  - `ai_provider`: `"gemini"` | `"deepseek"` | `"groq"` | `"openai_compatible"` | `"ollama"`
+  - `ai_base_url`, `ai_model`
+  - `ai_confirm_before_write`: `true` *(mặc định bật)*
+  - `ai_max_file_mb`: `15`, `ai_max_pdf_pages`: `20`
+- [ ] Expose Tauri commands: `ai_get_config` (chỉ trả `has_api_key: bool`, không lộ plaintext key), `ai_save_config`, `ai_clear_api_key`, `ai_test_connection`.
+- [ ] Thêm thẻ **Trợ lý AI (BYOK)** trong tab **Cài đặt** (kèm ghi chú rõ: *"Key mã hóa bằng Windows DPAPI, gắn với tài khoản Windows hiện tại — đổi máy/đổi user cần nhập lại"*, nút **Kiểm tra kết nối** và **Xóa Key**).
+
+### 2A.2. AI Client & Đo chi phí Token (`kisorlib/ai_client.py`)
+- [ ] Tạo `kisorlib/ai_client.py` dùng `httpx` (hỗ trợ Google Gemini REST API & chuẩn OpenAI-compatible cho DeepSeek / Groq / Ollama).
+- [ ] Trả về chuẩn `AiResponse` kèm `prompt_tokens`, `completion_tokens`, `total_tokens`, `estimated_cost_usd` (bảng giá tham khảo theo model, `0` với Ollama local) để hiển thị ngay trên UI sau mỗi lượt.
+- [ ] Kiểm tra giới hạn kích thước/số trang file trước khi gửi; chuẩn hóa lỗi tiếng Việt (`401` sai key, `429` hết quota, timeout, Ollama chưa chạy).
+- [ ] Thêm `POST /ai/test` (`_require_loopback`) vào `api.py`.
+
+### 2A.3. Kiểm thử, Nghiệm thu & Phát hành Đợt 2A
+- [ ] Viết unit test `tests/test_ai_client.py` (mock HTTP, test giới hạn file, test tính token, test loopback).
+- [ ] Pass toàn bộ: `pytest`, `npm run build`, `cargo check`.
+- [ ] **Kiểm chứng chạy thật:** Test lưu key DPAPI, đóng/mở lại Desktop xác nhận vẫn đọc được key, bấm **Kiểm tra kết nối** thật với ít nhất 1 cloud provider (hoặc Ollama local) và kiểm tra hiển thị token.
+- [ ] **Phát hành Đợt 2A (tùy chọn tách riêng):** Cập nhật `VERSION`, ghi `CHANGELOG.md`, tạo `git tag` và đẩy lên GitHub.
+
+---
+
+## Đợt 2B — OCR Offline, Đọc PDF/Ảnh đẩy Excel & Rà soát dữ liệu gói
+
+> *Mục tiêu: Khai thác nền tảng BYOK ở Đợt 2A cho 2 tác vụ tiết kiệm thời gian nhất: bóc tách PDF/Ảnh vào Excel và rà soát logic gói thầu trước khi xuất hồ sơ.*
+
+### 2B.1. OCR Offline & Bóc tách PDF/Ảnh (`kisorlib/ocr_offline.py`, `kisorlib/ai_extract.py`)
+- [ ] Tạo `kisorlib/ocr_offline.py` (không dùng `pymupdf` AGPL):
+  - Đọc text trực tiếp từ PDF điện tử bằng `pypdf` / `pdfplumber`.
+  - Hỗ trợ **Windows WinRT OCR** (`Windows.Media.Ocr.OcrEngine` qua PowerShell UTF-8) cho PDF scan/ảnh để chạy offline với Ollama hoặc tiết kiệm token khi dùng DeepSeek/Groq.
+  - Có hàm `check_winrt_ocr_vi()` kiểm tra máy đích đã cài gói ngôn ngữ tiếng Việt (`vi-VN`) hay chưa và báo hướng dẫn cụ thể nếu thiếu.
+- [ ] Tạo `kisorlib/ai_extract.py`:
+  - `extract_document_to_row(...)`: nhận PDF/ảnh + danh sách cột thực tế từ `list_excel_targets(cfg)` → trả về JSON `{ fields, confidence, notes, usage }`; tự ép kiểu số cho cột giá có mẫu rõ ràng và chuẩn hóa ngày.
+  - `audit_package_row(...)`: rà soát bất thường logic của gói đang chọn (tiền số vs tiền chữ, mốc thời gian vô lý, ô giá dạng chuỗi, thiếu trường bắt buộc theo hình thức LCNT).
+- [ ] Thêm `POST /ai/extract-to-excel-preview` và `POST /ai/audit-package` (`_require_loopback`) vào `api.py`; tái sử dụng luồng đẩy dòng của `write_msc_to_excel` (tự chụp checkpoint trước khi ghi).
+- [ ] Giao diện Desktop:
+  - Trong tab **Công cụ**, thêm mục **Đọc PDF/Ảnh → Đẩy vào Excel**: **hiện cảnh báo bảo mật mỗi lần gửi file lên cloud provider** (kèm gợi ý chuyển sang Ollama local nếu là hồ sơ nhạy cảm), hiện bảng preview cho duyệt/sửa tay + thông số token/chi phí → xác nhận đẩy vào Excel + tự nạp lại dữ liệu.
+  - Trong tab **Tạo hồ sơ**, thêm nút **AI rà soát gói** cạnh nút **Quét Placeholder**.
+
+### 2B.2. Kiểm thử, Nghiệm thu & Phát hành Đợt 2B
+- [ ] Viết unit test `tests/test_ai_extract.py` (mock JSON trả về, test giới hạn file, test ép kiểu giá/ngày, test endpoint).
+- [ ] Pass toàn bộ: `pytest`, `npm run build`, `cargo check`.
+- [ ] **Kiểm chứng chạy thật (bắt buộc):**
+  - Chạy thử `check_winrt_ocr_vi()` và OCR tiếng Việt qua PowerShell trên máy đích Windows để xác nhận gói `vi-VN` hoạt động, tiếng Việt có dấu không lỗi mã hóa.
+  - Thử thật với ít nhất **1 Quyết định phê duyệt KHLCNT** và **1 Báo giá** thật (PDF/ảnh), ghi nhận tỷ lệ cột map đúng thực tế, kiểm tra hiển thị token/chi phí và đẩy vào Excel + Hoàn tác thành công.
+- [ ] **Phát hành Đợt 2B:** Cập nhật `VERSION`, ghi `CHANGELOG.md`, tạo `git tag` và đẩy lên GitHub.
+
+---
+
+## Đợt 3 — Trợ lý Template `.docx`, Chuẩn hóa NĐ 30 & Soát chính tả Offline
+
+> *Mục tiêu: Giảm tối đa thời gian tạo và sửa lỗi template `docxtpl`/Jinja2, đồng thời chuẩn hóa văn bản đầu ra đúng thể thức hành chính Việt Nam.*
+
+### 3.1. Trợ lý sửa lỗi & tạo Template `.docx` (`kisorlib/ai_template.py`)
+- [ ] `diagnose_template_error(...)`: đọc các đoạn văn/bảng chứa `{{` hoặc `{%` trong `.docx` + danh sách cột hợp lệ (mặc định chế độ `schema_only` — **không gửi dữ liệu thật**) → AI giải thích nguyên nhân và trả về danh sách patch `{ old_text, new_text, reason }`.
+- [ ] `apply_template_patches(...)`: mặc định hiện diff cho người dùng xác nhận → tự chụp checkpoint → vá trên `python-docx` giữ định dạng → chạy dry-run `docxtpl` xác nhận hết lỗi.
+- [ ] `convert_docx_to_template(...)`: đưa 1 file `.docx` mẫu có dữ liệu cứng → AI đề xuất bảng thay thế sang biến `{{...}}` của KisorDoc → người dùng tick chọn rồi xuất ra file mới `<TenFile>-Template.docx` (không ghi đè file gốc).
+- [ ] Thêm `/ai/template/diagnose`, `/ai/template/apply-patch`, `/ai/template/convert-preview`, `/ai/template/convert-save` (`_require_loopback`).
+
+### 3.2. Chuẩn hóa NĐ 30/2020 & Soát chính tả 2 lớp (`kisorlib/docx_postprocess.py`)
+- [ ] Chuẩn hóa thể thức hành chính **100% offline** (tùy chọn chạy trên file đầu ra): lề A4 `2-2-3-1.5`, font `Times New Roman 14`, dọn khoảng trắng kép / dòng trống liên tiếp / xóa trang trắng cuối văn bản, chuyển mã `TCVN3/VNI → Unicode`.
+- [ ] Soát chính tả tiếng Việt 2 lớp:
+  - **Lớp 1 (Offline, miễn phí):** bộ từ điển `.dic` + từ điển ngoại lệ chuyên ngành đấu thầu (`KHLCNT`, `TBMT`, `E-HSMT`, `KQLCNT`, `30/2020/NĐ-CP`, `05-HD/VPTW`...) cho phép người dùng tự thêm từ ngoại lệ.
+  - **Lớp 2 (AI tùy chọn):** kiểm tra câu chữ lủng củng/lặp từ sau khi trộn biến (có cảnh báo cloud & hiển thị token).
+- [ ] Thêm `POST /docx/normalize-nd30` và `POST /docx/spellcheck` (`_require_loopback`).
+
+### 3.3. Giao diện, Kiểm thử, Nghiệm thu & Phát hành Đợt 3
+- [ ] Thêm nút **AI giải thích & sửa lỗi** tại kết quả **Quét Placeholder** và file lỗi trong **Lịch sử Job**.
+- [ ] Trong tab **Công cụ**, thêm mục **Tạo Template từ `.docx` mẫu** và **Chuẩn hóa NĐ 30 / Soát chính tả `.docx`**.
+- [ ] Viết unit test `tests/test_ai_template.py` và `tests/test_docx_postprocess.py`.
+- [ ] Pass toàn bộ: `pytest`, `npm run build`, `cargo check`.
+- [ ] **Kiểm chứng chạy thật:** Thử sửa lỗi thật trên 1 template có lỗi Jinja2/placeholder (như `9. TTr KH LCNT-Template.docx`) và chạy chuẩn hóa NĐ 30 + soát chính tả trên 1 file hồ sơ `.docx` thật, kiểm tra bảng/font không bị vỡ định dạng.
+- [ ] **Phát hành Đợt 3:** Cập nhật `docs/PRD-WordBatchProcessor.md`, `docs/huong-dan-chay-code.md`, `VERSION`, `CHANGELOG.md`, tạo `git tag` và đẩy lên GitHub.
+
+---
+
+## Backlog (Để sau — chỉ xem xét sau khi 3 đợt đầu chạy ổn định & dùng thực tế)
+
+- [ ] **Chat Agent điều phối trọn quy trình (`kisorlib/ai_agent.py`):**
+  - Chuỗi `msc_lookup` → `excel_push_row` → `validate_placeholders` → `generate`.
+  - **Ràng buộc an toàn đã chốt:** Tool `kisor_query_excel` **không** cho AI tự viết câu truy vấn tự do (chỉ chọn từ danh sách thao tác đọc có sẵn: lọc theo cột, tính tổng, đếm, tìm ô trống); mặc định **bật** xác nhận trước khi AI ghi file/chạy job; giới hạn `max_steps` và hiển thị tổng token/chi phí của cả lượt.
+- [ ] **Bộ công cụ PDF độc lập** (gộp/tách/xoay/nén PDF nộp Mua sắm công, watermark, đóng dấu phát hành): ưu tiên thư viện không dính AGPL (`pypdf` / `pikepdf` + `Pillow`).
+- [ ] **So sánh 2 file `.docx`, gộp nhiều `.docx`, đổi tên hàng loạt & nhúng mã QR.**
+- [ ] **Tìm kiếm toàn văn cục bộ trên kho hồ sơ (`Ctrl+Shift+F`):** Nếu dùng SQLite FTS5, bắt buộc lập chỉ mục thêm cột **tiếng Việt không dấu** và chuẩn hóa bỏ dấu cả từ khóa tìm kiếm để xử lý chính xác dấu tiếng Việt.
+- [ ] **Nâng cấp UX Desktop:** Cửa sổ gọn `AlwaysOnTop` / Dock cạnh Word–Excel, và tùy chọn Live Office COM để xuất PDF chuẩn font Word khi máy có cài Office.
+
+---
+
+## Nhật ký cập nhật tiến độ
+
+| Ngày | Đợt | Mục hoàn thành | Ghi chú / Commit |
+|---|---|---|---|
+| 11/12/2026 | — | Khởi tạo & rút gọn kế hoạch thành 3 đợt trọng tâm + Backlog (`docs/plan-ai-integration.md`) | Đã chốt nguyên tắc DPAPI, AGPL, bảo mật dữ liệu nhạy cảm, đo token, kiểm chứng chạy thật, bỏ AEAD |
+| 11/12/2026 | Đợt 1 | Hoàn thành `checkpoint.py`, `excel_cleaner.py`, API, UI Desktop, 27 unit tests & kiểm chứng trên `DuLieuMuaSam.xlsx` thật | Phát hành `v5.7.0` lên GitHub |

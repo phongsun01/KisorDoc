@@ -160,6 +160,96 @@ export interface MscPushExcelResult {
   sheet: string;
   row_index: number;
   written_columns: string[];
+  checkpoint_id?: string | null;
+}
+
+export interface CheckpointItem {
+  checkpoint_id: string;
+  timestamp: string;
+  label: string;
+  size_bytes: number;
+  files: string[];
+}
+
+export interface CheckpointListResponse {
+  backup_dir: string;
+  total_size_bytes: number;
+  count: number;
+  items: CheckpointItem[];
+}
+
+export interface CheckpointUndoResult {
+  ok: boolean;
+  needs_confirm: boolean;
+  checkpoint_id: string;
+  modified_files?: string[];
+  restored_files?: string[];
+  label?: string;
+  message?: string;
+}
+
+export interface ExcelCellChange {
+  change_id: string;
+  row: number;
+  col: number;
+  cell: string;
+  column_name: string;
+  column_type: string;
+  old_value: string;
+  old_type: string;
+  new_value: string | number;
+  new_display: string;
+  new_type: string;
+  reason: string;
+}
+
+export interface ExcelAmbiguousCell {
+  row: number;
+  col: number;
+  cell: string;
+  column_name: string;
+  value: string;
+  reason: string;
+}
+
+export interface ExcelDuplicateGroup {
+  key_column: string;
+  key_value: string;
+  rows: number[];
+}
+
+export interface ExcelCleanPreviewResponse {
+  file: string;
+  sheet: string;
+  file_sha256?: string;
+  total_data_rows: number;
+  key_column_used: string;
+  changes: ExcelCellChange[];
+  ambiguous_cells: ExcelAmbiguousCell[];
+  duplicate_groups: ExcelDuplicateGroup[];
+  empty_rows: number[];
+  trailing_empty_rows: number;
+  empty_columns: string[];
+  merged_ranges_count?: number;
+  formula_cells_count?: number;
+}
+
+export interface ExcelCleanApplyRequest {
+  filename: string;
+  sheet_name: string;
+  key_column: string;
+  selected_change_ids?: string[] | null;
+  remove_empty_rows?: boolean;
+  expected_sha256?: string;
+}
+
+export interface ExcelCleanApplyResult {
+  ok: boolean;
+  applied_count: number;
+  deleted_empty_rows: number;
+  checkpoint_id: string | null;
+  file: string;
+  sheet: string;
 }
 
 export const api = {
@@ -210,6 +300,33 @@ export const api = {
     invoke<MscExcelTarget[]>("kisor_msc_excel_targets"),
   kisorMscPushToExcel: (request: MscPushExcelRequest) =>
     invoke<MscPushExcelResult>("kisor_msc_push_to_excel", { request }),
+  kisorListCheckpoints: () =>
+    invoke<CheckpointListResponse>("kisor_list_checkpoints"),
+  kisorUndoCheckpoint: (checkpointId: string, force = false) =>
+    invoke<CheckpointUndoResult>("kisor_undo_checkpoint", {
+      checkpointId,
+      force,
+    }),
+  kisorDeleteCheckpoint: (checkpointId: string) =>
+    invoke<{ ok: boolean; deleted: string }>("kisor_delete_checkpoint", {
+      checkpointId,
+    }),
+  kisorClearCheckpoints: () =>
+    invoke<{ ok: boolean; deleted_count: number }>("kisor_clear_checkpoints"),
+  kisorExcelCleanPreview: (request: {
+    filename: string;
+    sheet_name: string;
+    key_column?: string;
+  }) =>
+    invoke<ExcelCleanPreviewResponse>("kisor_excel_clean_preview", {
+      request: {
+        filename: request.filename,
+        sheet_name: request.sheet_name,
+        key_column: request.key_column ?? "",
+      },
+    }),
+  kisorExcelCleanApply: (request: ExcelCleanApplyRequest) =>
+    invoke<ExcelCleanApplyResult>("kisor_excel_clean_apply", { request }),
   kisorDownloadJobZip: (jobId: string, destPath?: string | null) =>
     invoke<string>("kisor_download_job_zip", { jobId, destPath: destPath ?? null }),
   openFolder: (path: string) => invoke<void>("open_folder", { path }),

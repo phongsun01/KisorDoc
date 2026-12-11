@@ -1,5 +1,17 @@
 # Changelog
 
+## [5.7.0] - 2026-12-11
+
+### Added
+- **Hệ thống Sao lưu & Hoàn tác 1 click (`kisorlib/checkpoint.py`, `api.py`, `desktop/`):**
+  - Tự động chụp snapshot trước khi công cụ ghi file Excel (`.kisordoc_checkpoints`), ghi `meta.json` nguyên tử (qua file tạm + `os.replace` kèm tự dọn thư mục mồ côi), khôi phục nhiều file theo giao dịch (all-or-nothing rollback nếu lỗi giữa chừng) và tự cắt tỉa theo giới hạn (10 bản / 100 MB).
+  - Lưu dấu vết `post_write_sha256` / `post_write_mtime` để **cảnh báo trước khi ghi đè** nếu người dùng đã chỉnh sửa tay file mới hơn bản sao lưu.
+  - Thêm thẻ quản lý **Bản sao lưu & Hoàn tác** trong tab **Cài đặt** (xem dung lượng, mở thư mục, hoàn tác, xóa lẻ / xóa toàn bộ).
+- **Làm sạch & Chuẩn hóa Excel Offline (`kisorlib/excel_cleaner.py`, `api.py`, `desktop/`):**
+  - Quét xem trước (dry-run, khóa `file_sha256` để chống lệch dữ liệu giữa bước duyệt và bước áp dụng) và cho phép chọn từng ô trước khi xác nhận áp dụng: xóa khoảng trắng thừa (giữ nguyên khoảng trắng chừa điền tay dạng `     /QĐ-...`), chuyển mã `TCVN3 / VNI → Unicode`, ép kiểu số thực cho các cột giá dạng chuỗi (`Giá gói thầu`, `Đơn giá`, `Tổng giá`... từ `"2.521.105.560"` → số nguyên để trị lỗi `|float`), chuẩn hóa ngày rõ ràng về `dd/MM/yyyy` (ngày đã đúng chuẩn `dd/MM/yyyy` đủ 2 chữ số không bị báo nhiễu), khôi phục số `0` đầu cho SĐT (10 số) / CCCD (12 số) / MST (10–13 số), phát hiện dòng trống (kèm cảnh báo ô gộp/công thức khi chọn xóa dòng) & dòng trùng khóa.
+  - Bỏ qua **không tự đoán** các ô mơ hồ chưa chuẩn (VD: ngày `3/4/2026`, `04/6/2026`, số `"1,5"`) và liệt kê riêng để người dùng kiểm tra.
+- **Tests (`tests/test_checkpoint.py`, `tests/test_excel_cleaner.py`):** Bổ sung 7 unit test + kiểm chứng thực tế trên bộ dữ liệu `DuLieuMuaSam.xlsx` (tổng 27 test pass).
+
 ## [5.6.0] - 2026-12-04
 
 ### Added

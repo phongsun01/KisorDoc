@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional
 import httpx
 import openpyxl
 
+from .checkpoint import create_checkpoint, delete_checkpoint, record_post_write
 from .config import AppConfig
 
 MSC_BASE = "https://muasamcong.mof.gov.vn"
@@ -443,12 +444,24 @@ def write_msc_to_excel(
             ws.cell(row=target_row, column=c_idx, value=v)
             written_columns.append(k)
 
+    cp_meta = create_checkpoint(
+        paths=[target_path],
+        label=f"Đẩy dữ liệu MSC → {clean_name} [{sheet_name}]",
+        backup_dir=cfg.checkpoint_path,
+    )
+    cp_id = cp_meta["checkpoint_id"]
     try:
         wb.save(target_path)
     except PermissionError as exc:
-        raise PermissionError(f"Không thể lưu '{clean_name}' vì file đang được mở trong Excel!") from exc
-    finally:
         wb.close()
+        delete_checkpoint(cp_id, cfg.checkpoint_path)
+        raise PermissionError(f"Không thể lưu '{clean_name}' vì file đang được mở trong Excel!") from exc
+    except Exception:
+        wb.close()
+        delete_checkpoint(cp_id, cfg.checkpoint_path)
+        raise
+    wb.close()
+    record_post_write(cp_id, cfg.checkpoint_path)
 
     return {
         "ok": True,
@@ -457,4 +470,5 @@ def write_msc_to_excel(
         "sheet": sheet_name,
         "row_index": target_row,
         "written_columns": written_columns,
+        "checkpoint_id": cp_id,
     }

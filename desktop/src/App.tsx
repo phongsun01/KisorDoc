@@ -21,6 +21,9 @@ import {
   XCircle,
   Wifi,
   Wrench,
+  RotateCcw,
+  ShieldAlert,
+  Sparkles as CleanIcon,
 } from "lucide-react";
 import {
   api,
@@ -36,6 +39,9 @@ import {
   MscLookupResponse,
   MscExcelTarget,
   MscPushExcelResult,
+  CheckpointListResponse,
+  ExcelCleanPreviewResponse,
+  ExcelCleanApplyResult,
 } from "./api";
 import { ToastContainer, ToastItem } from "./components/Toast";
 import "./App.css";
@@ -154,6 +160,22 @@ function App() {
   const [matchValue, setMatchValue] = useState("");
   const [pushingExcel, setPushingExcel] = useState(false);
   const [lastPushResult, setLastPushResult] = useState<MscPushExcelResult | null>(null);
+
+  // Wave 1: Tools mode, Offline Excel Cleaner & Checkpoints
+  const [toolMode, setToolMode] = useState<"msc" | "cleaner">("cleaner");
+  const [cleanFile, setCleanFile] = useState("");
+  const [cleanSheet, setCleanSheet] = useState("");
+  const [cleanKeyCol, setCleanKeyCol] = useState("");
+  const [cleanScanning, setCleanScanning] = useState(false);
+  const [cleanApplying, setCleanApplying] = useState(false);
+  const [cleanPreview, setCleanPreview] = useState<ExcelCleanPreviewResponse | null>(null);
+  const [selectedChangeIds, setSelectedChangeIds] = useState<Set<string>>(new Set());
+  const [removeEmptyRows, setRemoveEmptyRows] = useState(false);
+  const [lastCleanResult, setLastCleanResult] = useState<ExcelCleanApplyResult | null>(null);
+
+  const [checkpoints, setCheckpoints] = useState<CheckpointListResponse | null>(null);
+  const [loadingCheckpoints, setLoadingCheckpoints] = useState(false);
+  const [undoingId, setUndoingId] = useState<string | null>(null);
 
   const apiUrlError = validateApiUrl(config.kisor_api_url);
 
@@ -656,14 +678,189 @@ function App() {
         const preferredFile =
           targets.find((t) => t.file.toLowerCase().includes("dulieumuasam")) ||
           targets[0];
-        setTargetFile(preferredFile.file);
+        setTargetFile((prev) => prev || preferredFile.file);
+        setCleanFile((prev) => prev || preferredFile.file);
         const preferredSheet =
           preferredFile.sheets.find((s) => s.name === "GoiThau") ||
+          preferredFile.sheets.find(
+            (s) => !["config", "options", "workflow"].includes(s.name.trim().toLowerCase())
+          ) ||
           preferredFile.sheets[0];
-        setTargetSheet(preferredSheet ? preferredSheet.name : "");
+        const sName = preferredSheet ? preferredSheet.name : "";
+        setTargetSheet((prev) => prev || sName);
+        setCleanSheet((prev) => prev || sName);
       }
     } catch (e) {
       console.error("Load excel targets error:", e);
+    }
+  };
+
+  const formatBytes = (bytes: number): string => {
+    if (!bytes || bytes <= 0) return "0 B";
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  };
+
+  const loadCheckpoints = async () => {
+    setLoadingCheckpoints(true);
+    try {
+      const res = await api.kisorListCheckpoints();
+      setCheckpoints(res);
+    } catch (e) {
+      console.error("Load checkpoints error:", e);
+    } finally {
+      setLoadingCheckpoints(false);
+    }
+  };
+
+  const handleUndoCheckpoint = async (checkpointId: string) => {
+    setUndoingId(checkpointId);
+    try {
+      let res = await api.kisorUndoCheckpoint(checkpointId, false);
+      if (res.needs_confirm) {
+        const confirmed = await ask(
+          res.message ||
+            "File đã được chỉnh sửa thủ công sau thời điểm sao lưu. Hoàn tác sẽ ghi đè phần sửa tay. Bạn có chắc chắn muốn hoàn tác?",
+          { title: "Cảnh báo ghi đè chỉnh sửa tay", kind: "warning" }
+        );
+        if (!confirmed) {
+          return;
+        }
+        res = await api.kisorUndoCheckpoint(checkpointId, true);
+      }
+      if (res.ok) {
+        addToast(
+          "success",
+          `Đã hoàn tác về bản sao lưu (${(res.restored_files || []).join(", ")})!`
+        );
+        await Promise.all([loadCheckpoints(), refreshKisorApi(false, false)]);
+        if (cleanPreview && cleanFile && cleanSheet) {
+          try {
+            const refreshed = await api.kisorExcelCleanPreview({
+              filename: cleanFile,
+              sheet_name: cleanSheet,
+              key_column: cleanKeyCol,
+            });
+            setCleanPreview(refreshed);
+            setSelectedChangeIds(new Set(refreshed.changes.map((c) => c.change_id)));
+          } catch {
+            setCleanPreview(null);
+          }
+        }
+      }
+    } catch (e: any) {
+      addToast("error", `Lỗi hoàn tác: ${e}`);
+    } finally {
+      setUndoingId(null);
+    }
+  };
+
+  const handleDeleteCheckpoint = async (checkpointId: string) => {
+    try {
+      await api.kisorDeleteCheckpoint(checkpointId);
+      addToast("info", "Đã xóa bản sao lưu.");
+      await loadCheckpoints();
+    } catch (e: any) {
+      addToast("error", `Lỗi xóa bản sao lưu: ${e}`);
+    }
+  };
+
+  const handleClearAllCheckpoints = async () => {
+    const confirmed = await ask(
+      "Xóa toàn bộ các bản sao lưu hiện có trên ổ đĩa? (Thao tác này không làm ảnh hưởng file dữ liệu gốc nhưng sẽ không thể hoàn tác các lượt sửa cũ)",
+      { title: "Xác nhận xóa bản sao lưu", kind: "warning" }
+    );
+    if (!confirmed) return;
+    try {
+      const res = await api.kisorClearCheckpoints();
+      addToast("success", `Đã xóa ${res.deleted_count} bản sao lưu!`);
+      await loadCheckpoints();
+    } catch (e: any) {
+      addToast("error", `Lỗi xóa toàn bộ bản sao lưu: ${e}`);
+    }
+  };
+
+  const handleCleanPreview = async () => {
+    if (!cleanFile || !cleanSheet) {
+      addToast("warn", "Vui lòng chọn File Excel và Sheet cần quét làm sạch!");
+      return;
+    }
+    setCleanScanning(true);
+    setLastCleanResult(null);
+    try {
+      const res = await api.kisorExcelCleanPreview({
+        filename: cleanFile,
+        sheet_name: cleanSheet,
+        key_column: cleanKeyCol,
+      });
+      setCleanPreview(res);
+      setSelectedChangeIds(new Set(res.changes.map((c) => c.change_id)));
+      setRemoveEmptyRows(false);
+      addToast(
+        "info",
+        `Đã quét ${res.total_data_rows} dòng: ${res.changes.length} ô cần chuẩn hóa, ${res.ambiguous_cells.length} ô mơ hồ bỏ qua.`
+      );
+    } catch (e: any) {
+      addToast("error", `Lỗi quét Excel: ${e}`);
+    } finally {
+      setCleanScanning(false);
+    }
+  };
+
+  const handleCleanApply = async () => {
+    if (!cleanPreview || !cleanFile || !cleanSheet) return;
+    const count = selectedChangeIds.size;
+    const delRows = removeEmptyRows ? cleanPreview.empty_rows.length : 0;
+    if (count === 0 && delRows === 0) {
+      addToast("warn", "Chưa chọn thay đổi nào để áp dụng!");
+      return;
+    }
+    const mergeOrFormulaWarn =
+      delRows > 0
+        ? `\n\n⚠️ Lưu ý: Xóa dòng trống có thể làm lệch vùng ô gộp (${
+            cleanPreview.merged_ranges_count || 0
+          } vùng) hoặc công thức tham chiếu dòng (${
+            cleanPreview.formula_cells_count || 0
+          } ô công thức). Chỉ bật khi chắc chắn!`
+        : "";
+    const confirmed = await ask(
+      `Áp dụng chuẩn hóa ${count} ô${delRows > 0 ? ` và xóa ${delRows} dòng trống` : ""} trong '${cleanFile}' (sheet '${cleanSheet}')?${mergeOrFormulaWarn}\n\nHệ thống sẽ tự động chụp bản sao lưu trước khi ghi để bạn có thể Hoàn tác 1 click.`,
+      { title: "Xác nhận làm sạch Excel", kind: delRows > 0 ? "warning" : "info" }
+    );
+    if (!confirmed) return;
+
+    setCleanApplying(true);
+    try {
+      const res = await api.kisorExcelCleanApply({
+        filename: cleanFile,
+        sheet_name: cleanSheet,
+        key_column: cleanKeyCol,
+        selected_change_ids: Array.from(selectedChangeIds),
+        remove_empty_rows: removeEmptyRows,
+        expected_sha256: cleanPreview.file_sha256 || "",
+      });
+      setLastCleanResult(res);
+      addToast(
+        "success",
+        `Đã chuẩn hóa ${res.applied_count} ô trong ${res.file} (${res.sheet})!`
+      );
+      const [refreshed] = await Promise.all([
+        api.kisorExcelCleanPreview({
+          filename: cleanFile,
+          sheet_name: cleanSheet,
+          key_column: cleanKeyCol,
+        }),
+        refreshKisorApi(false, false),
+        loadCheckpoints(),
+      ]);
+      setCleanPreview(refreshed);
+      setSelectedChangeIds(new Set(refreshed.changes.map((c) => c.change_id)));
+      setRemoveEmptyRows(false);
+    } catch (e: any) {
+      addToast("error", `Lỗi áp dụng làm sạch Excel: ${e}`);
+    } finally {
+      setCleanApplying(false);
     }
   };
 
@@ -877,7 +1074,10 @@ function App() {
           </button>
           <button
             className={`nav-item ${activeTab === "settings" ? "active" : ""}`}
-            onClick={() => setActiveTab("settings")}
+            onClick={() => {
+              setActiveTab("settings");
+              loadCheckpoints();
+            }}
             title="Cài đặt"
           >
             <Settings size={19} />
@@ -912,7 +1112,7 @@ function App() {
             <h1>
               {activeTab === "generate" && "Sinh Văn Bản Tự Động (KisorDoc)"}
               {activeTab === "jobs" && "Log & Kết Quả Xử Lý"}
-              {activeTab === "tools" && "Công Cụ — Lấy Dữ Liệu Mua Sắm Công"}
+              {activeTab === "tools" && "Công Cụ Dữ Liệu & Mua Sắm Công"}
               {activeTab === "settings" && "Cấu Hình Hệ Thống"}
             </h1>
             <p className="subtitle">
@@ -921,9 +1121,9 @@ function App() {
               {activeTab === "jobs" &&
                 "Theo dõi tiến trình, xem log chi tiết, hủy job hoặc mở thư mục đầu ra"}
               {activeTab === "tools" &&
-                "Tra cứu công khai theo số KHLCNT (PL...) hoặc TBMT (IB...) không cần đăng nhập và đẩy vào Excel"}
+                "Làm sạch & chuẩn hóa Excel offline (kèm sao lưu hoàn tác 1 click) hoặc tra cứu công khai từ Mua sắm công"}
               {activeTab === "settings" &&
-                "Quản lý kết nối KisorDoc API (settings.json) và thư mục dự án (.env)"}
+                "Quản lý kết nối KisorDoc API, thư mục dự án (.env) và bản sao lưu hoàn tác (Checkpoint)"}
             </p>
           </div>
           <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
@@ -1532,6 +1732,544 @@ function App() {
 
           {activeTab === "tools" && (
             <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
+              {/* Thanh chuyển công cụ */}
+              <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className={toolMode === "cleaner" ? "primary-btn" : "secondary-btn"}
+                  onClick={() => setToolMode("cleaner")}
+                >
+                  <CleanIcon size={15} />
+                  Làm sạch & Chuẩn hóa Excel (Offline)
+                </button>
+                <button
+                  type="button"
+                  className={toolMode === "msc" ? "primary-btn" : "secondary-btn"}
+                  onClick={() => setToolMode("msc")}
+                >
+                  <Search size={15} />
+                  Tra cứu Mua sắm công → Excel
+                </button>
+              </div>
+
+              {toolMode === "cleaner" && (
+                <>
+                  <div className="panel-card" style={{ marginBottom: 0 }}>
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        marginBottom: "12px",
+                        flexWrap: "wrap",
+                        gap: "8px",
+                      }}
+                    >
+                      <h3 style={{ margin: 0 }}>
+                        Làm Sạch & Chuẩn Hóa Excel Offline (Có Sao Lưu Hoàn Tác)
+                      </h3>
+                      <button
+                        type="button"
+                        className="secondary-btn"
+                        style={{ padding: "4px 10px", fontSize: "0.8rem" }}
+                        onClick={loadExcelTargets}
+                        title="Tải lại danh sách file Excel trong DATA_FOLDER"
+                      >
+                        <RotateCw size={13} /> Tải lại danh sách file
+                      </button>
+                    </div>
+
+                    <div
+                      style={{
+                        display: "grid",
+                        gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
+                        gap: "12px",
+                        alignItems: "end",
+                      }}
+                    >
+                      <div className="form-group">
+                        <label>File Excel (DATA_FOLDER)</label>
+                        <select
+                          className="text-input"
+                          value={cleanFile}
+                          onChange={(e) => {
+                            const f = e.target.value;
+                            setCleanFile(f);
+                            setCleanPreview(null);
+                            setLastCleanResult(null);
+                            const found = excelTargets.find((t) => t.file === f);
+                            const firstValid =
+                              found?.sheets.find(
+                                (s) =>
+                                  !["config", "options", "workflow"].includes(
+                                    s.name.trim().toLowerCase()
+                                  )
+                              ) || found?.sheets[0];
+                            setCleanSheet(firstValid?.name || "");
+                            setCleanKeyCol("");
+                          }}
+                        >
+                          {excelTargets.length === 0 && (
+                            <option value="">-- Chưa tải danh sách file --</option>
+                          )}
+                          {excelTargets.map((t) => (
+                            <option key={t.file} value={t.file}>
+                              {t.file}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="form-group">
+                        <label>Sheet dữ liệu cần làm sạch</label>
+                        <select
+                          className="text-input"
+                          value={cleanSheet}
+                          onChange={(e) => {
+                            setCleanSheet(e.target.value);
+                            setCleanPreview(null);
+                            setLastCleanResult(null);
+                            setCleanKeyCol("");
+                          }}
+                        >
+                          {(
+                            excelTargets.find((t) => t.file === cleanFile)?.sheets || []
+                          )
+                            .filter(
+                              (s) =>
+                                !["config", "options", "workflow"].includes(
+                                  s.name.trim().toLowerCase()
+                                )
+                            )
+                            .map((s) => (
+                              <option key={s.name} value={s.name}>
+                                {s.name} ({s.columns.length} cột)
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+
+                      <div className="form-group">
+                        <label>Cột khóa kiểm tra trùng lặp</label>
+                        <select
+                          className="text-input"
+                          value={cleanKeyCol}
+                          onChange={(e) => setCleanKeyCol(e.target.value)}
+                        >
+                          <option value="">-- Tự động nhận diện (GoiThau_ID / TBMT...) --</option>
+                          {(
+                            excelTargets
+                              .find((t) => t.file === cleanFile)
+                              ?.sheets.find((s) => s.name === cleanSheet)?.columns || []
+                          ).map((col) => (
+                            <option key={col} value={col}>
+                              {col}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <button
+                          type="button"
+                          className="primary-btn"
+                          style={{ width: "100%", justifyContent: "center" }}
+                          onClick={handleCleanPreview}
+                          disabled={cleanScanning || !cleanFile || !cleanSheet}
+                        >
+                          <Search size={15} />
+                          {cleanScanning ? "Đang quét..." : "Quét & Xem Trước Thay Đổi"}
+                        </button>
+                      </div>
+                    </div>
+
+                    <p className="field-hint" style={{ marginTop: "10px" }}>
+                      Tự động ép kiểu số thực cho các cột giá dạng chuỗi (VD:{" "}
+                      <code>"2.521.105.560"</code> → số thật, trị lỗi <code>|float</code>), xóa khoảng
+                      trắng thừa, chuyển mã <code>TCVN3 / VNI → Unicode</code>, chuẩn hóa ngày{" "}
+                      <code>dd/MM/yyyy</code>, SĐT/CCCD/MST.{" "}
+                      <strong>Các ô mơ hồ (như ngày 03/04/2026, số "1,5") sẽ được bỏ qua và báo riêng</strong>{" "}
+                      thay vì tự đoán.
+                    </p>
+
+                    {lastCleanResult && (
+                      <div
+                        className="conn-banner ok"
+                        style={{
+                          marginTop: "12px",
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          flexWrap: "wrap",
+                          gap: "10px",
+                        }}
+                      >
+                        <span>
+                          <strong>
+                            ✓ Đã chuẩn hóa {lastCleanResult.applied_count} ô
+                            {lastCleanResult.deleted_empty_rows > 0
+                              ? ` và xóa ${lastCleanResult.deleted_empty_rows} dòng trống`
+                              : ""}
+                          </strong>{" "}
+                          trong <code>{lastCleanResult.file}</code> ({lastCleanResult.sheet}). Dữ liệu
+                          KisorDoc đã được nạp lại!
+                        </span>
+                        {lastCleanResult.checkpoint_id && (
+                          <button
+                            type="button"
+                            className="secondary-btn"
+                            style={{ padding: "4px 10px", fontSize: "0.82rem" }}
+                            onClick={() => handleUndoCheckpoint(lastCleanResult.checkpoint_id!)}
+                            disabled={undoingId === lastCleanResult.checkpoint_id}
+                          >
+                            <RotateCcw size={14} />
+                            {undoingId === lastCleanResult.checkpoint_id
+                              ? "Đang hoàn tác..."
+                              : "Hoàn tác ngay (1 click)"}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {cleanPreview && (
+                    <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+                      {/* Thẻ tóm tắt kết quả quét */}
+                      <div className="panel-card" style={{ marginBottom: 0 }}>
+                        <div
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            flexWrap: "wrap",
+                            gap: "12px",
+                          }}
+                        >
+                          <div style={{ display: "flex", gap: "16px", flexWrap: "wrap", fontSize: "0.88rem" }}>
+                            <span>
+                              Dòng dữ liệu: <strong>{cleanPreview.total_data_rows}</strong>
+                            </span>
+                            <span>
+                              Ô đề xuất sửa:{" "}
+                              <strong style={{ color: "var(--accent)" }}>
+                                {cleanPreview.changes.length}
+                              </strong>{" "}
+                              (đang chọn {selectedChangeIds.size})
+                            </span>
+                            <span>
+                              Ô mơ hồ bỏ qua:{" "}
+                              <strong
+                                style={{
+                                  color:
+                                    cleanPreview.ambiguous_cells.length > 0
+                                      ? "#d97706"
+                                      : "inherit",
+                                }}
+                              >
+                                {cleanPreview.ambiguous_cells.length}
+                              </strong>
+                            </span>
+                            <span>
+                              Nhóm trùng lặp:{" "}
+                              <strong
+                                style={{
+                                  color:
+                                    cleanPreview.duplicate_groups.length > 0
+                                      ? "#dc2626"
+                                      : "inherit",
+                                }}
+                              >
+                                {cleanPreview.duplicate_groups.length}
+                              </strong>
+                            </span>
+                            <span>
+                              Dòng trống xen giữa: <strong>{cleanPreview.empty_rows.length}</strong>
+                            </span>
+                          </div>
+
+                          {(cleanPreview.changes.length > 0 || cleanPreview.empty_rows.length > 0) && (
+                            <button
+                              type="button"
+                              className="primary-btn"
+                              onClick={handleCleanApply}
+                              disabled={
+                                cleanApplying ||
+                                (selectedChangeIds.size === 0 &&
+                                  (!removeEmptyRows || cleanPreview.empty_rows.length === 0))
+                              }
+                            >
+                              <CheckCircle size={15} />
+                              {cleanApplying
+                                ? "Đang sao lưu & ghi..."
+                                : `Xác Nhận Áp Dụng (${selectedChangeIds.size} ô)`}
+                            </button>
+                          )}
+                        </div>
+
+                        {cleanPreview.empty_rows.length > 0 && (
+                          <div style={{ marginTop: "10px" }}>
+                            <label
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "8px",
+                                fontSize: "0.85rem",
+                                cursor: "pointer",
+                              }}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={removeEmptyRows}
+                                onChange={(e) => setRemoveEmptyRows(e.target.checked)}
+                              />
+                              Xóa luôn {cleanPreview.empty_rows.length} dòng trống hoàn toàn xen giữa (dòng:{" "}
+                              {cleanPreview.empty_rows.slice(0, 15).join(", ")}
+                              {cleanPreview.empty_rows.length > 15 ? "..." : ""})
+                            </label>
+                            {removeEmptyRows && (
+                              <div
+                                className="field-hint"
+                                style={{ color: "#d97706", marginTop: "4px" }}
+                              >
+                                ⚠️ Việc xóa dòng có thể làm lệch vùng ô gộp (
+                                {cleanPreview.merged_ranges_count || 0} vùng) hoặc công thức tham chiếu
+                                chéo ({cleanPreview.formula_cells_count || 0} ô). Chỉ bật khi chắc chắn
+                                (có thể Hoàn tác qua Checkpoint).
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {cleanPreview.changes.length === 0 &&
+                          cleanPreview.ambiguous_cells.length === 0 &&
+                          cleanPreview.duplicate_groups.length === 0 && (
+                            <div className="conn-banner ok" style={{ marginTop: "12px" }}>
+                              <CheckCircle size={16} />
+                              <span>
+                                Sheet <strong>{cleanPreview.sheet}</strong> đã sạch chuẩn, không phát
+                                hiện ô lỗi định dạng hay dòng trùng lặp!
+                              </span>
+                            </div>
+                          )}
+                      </div>
+
+                      {/* Bảng 1: Danh sách thay đổi đề xuất */}
+                      {cleanPreview.changes.length > 0 && (
+                        <div className="panel-card" style={{ marginBottom: 0 }}>
+                          <div
+                            style={{
+                              display: "flex",
+                              justifyContent: "space-between",
+                              alignItems: "center",
+                              marginBottom: "10px",
+                            }}
+                          >
+                            <h3 style={{ margin: 0 }}>
+                              1. Danh Sách Ô Đề Xuất Chuẩn Hóa ({cleanPreview.changes.length})
+                            </h3>
+                            <div style={{ display: "flex", gap: "8px" }}>
+                              <button
+                                type="button"
+                                className="secondary-btn"
+                                style={{ padding: "4px 10px", fontSize: "0.8rem" }}
+                                onClick={() =>
+                                  setSelectedChangeIds(
+                                    new Set(cleanPreview.changes.map((c) => c.change_id))
+                                  )
+                                }
+                              >
+                                <CheckSquare size={13} /> Chọn tất cả
+                              </button>
+                              <button
+                                type="button"
+                                className="secondary-btn"
+                                style={{ padding: "4px 10px", fontSize: "0.8rem" }}
+                                onClick={() => setSelectedChangeIds(new Set())}
+                              >
+                                <Square size={13} /> Bỏ chọn
+                              </button>
+                            </div>
+                          </div>
+
+                          <div
+                            style={{
+                              maxHeight: "360px",
+                              overflowY: "auto",
+                              border: "1px solid var(--border-color)",
+                              borderRadius: "8px",
+                            }}
+                          >
+                            <table
+                              style={{
+                                width: "100%",
+                                borderCollapse: "collapse",
+                                fontSize: "0.83rem",
+                              }}
+                            >
+                              <thead>
+                                <tr
+                                  style={{
+                                    textAlign: "left",
+                                    borderBottom: "1px solid var(--border-color)",
+                                    background: "var(--bg-muted, rgba(0,0,0,0.03))",
+                                  }}
+                                >
+                                  <th style={{ padding: "8px 10px", width: "36px" }}>Chọn</th>
+                                  <th style={{ padding: "8px 10px", width: "68px" }}>Ô</th>
+                                  <th style={{ padding: "8px 10px" }}>Cột</th>
+                                  <th style={{ padding: "8px 10px" }}>Giá trị cũ</th>
+                                  <th style={{ padding: "8px 10px" }}>Giá trị mới</th>
+                                  <th style={{ padding: "8px 10px" }}>Thao tác</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {cleanPreview.changes.map((ch) => {
+                                  const checked = selectedChangeIds.has(ch.change_id);
+                                  return (
+                                    <tr
+                                      key={ch.change_id}
+                                      style={{
+                                        borderBottom: "1px solid var(--border-color)",
+                                        opacity: checked ? 1 : 0.55,
+                                      }}
+                                    >
+                                      <td style={{ padding: "6px 10px" }}>
+                                        <input
+                                          type="checkbox"
+                                          checked={checked}
+                                          onChange={() => {
+                                            setSelectedChangeIds((prev) => {
+                                              const next = new Set(prev);
+                                              if (next.has(ch.change_id)) next.delete(ch.change_id);
+                                              else next.add(ch.change_id);
+                                              return next;
+                                            });
+                                          }}
+                                        />
+                                      </td>
+                                      <td style={{ padding: "6px 10px", fontFamily: "monospace" }}>
+                                        {ch.cell}
+                                      </td>
+                                      <td style={{ padding: "6px 10px", fontWeight: 500 }}>
+                                        {ch.column_name}
+                                      </td>
+                                      <td style={{ padding: "6px 10px", color: "#b91c1c" }}>
+                                        <code>{ch.old_value}</code>{" "}
+                                        <span style={{ fontSize: "0.73rem", opacity: 0.7 }}>
+                                          ({ch.old_type})
+                                        </span>
+                                      </td>
+                                      <td style={{ padding: "6px 10px", color: "#15803d" }}>
+                                        <code>{ch.new_display}</code>{" "}
+                                        <span style={{ fontSize: "0.73rem", opacity: 0.7 }}>
+                                          ({ch.new_type})
+                                        </span>
+                                      </td>
+                                      <td style={{ padding: "6px 10px" }}>{ch.reason}</td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Bảng 2: Danh sách ô mơ hồ bị bỏ qua */}
+                      {cleanPreview.ambiguous_cells.length > 0 && (
+                        <div className="panel-card" style={{ marginBottom: 0 }}>
+                          <h3
+                            style={{
+                              margin: "0 0 8px 0",
+                              display: "flex",
+                              alignItems: "center",
+                              gap: "8px",
+                            }}
+                          >
+                            <ShieldAlert size={17} style={{ color: "#d97706" }} />
+                            Ô Mơ Hồ Đã Bỏ Qua — Không Tự Đoán ({cleanPreview.ambiguous_cells.length})
+                          </h3>
+                          <p className="field-hint" style={{ marginBottom: "10px" }}>
+                            Các ô dưới đây có định dạng không rõ ràng (VD: ngày cả 2 số ≤ 12, số có 1
+                            dấu phẩy/chấm). Bộ làm sạch <strong>giữ nguyên</strong> để bạn tự kiểm tra
+                            trong Excel.
+                          </p>
+                          <div
+                            style={{
+                              maxHeight: "260px",
+                              overflowY: "auto",
+                              border: "1px solid var(--border-color)",
+                              borderRadius: "8px",
+                            }}
+                          >
+                            <table
+                              style={{
+                                width: "100%",
+                                borderCollapse: "collapse",
+                                fontSize: "0.83rem",
+                              }}
+                            >
+                              <thead>
+                                <tr
+                                  style={{
+                                    textAlign: "left",
+                                    borderBottom: "1px solid var(--border-color)",
+                                  }}
+                                >
+                                  <th style={{ padding: "8px 10px", width: "70px" }}>Ô</th>
+                                  <th style={{ padding: "8px 10px" }}>Cột</th>
+                                  <th style={{ padding: "8px 10px" }}>Giá trị hiện tại</th>
+                                  <th style={{ padding: "8px 10px" }}>Lý do bỏ qua</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {cleanPreview.ambiguous_cells.map((amb, idx) => (
+                                  <tr
+                                    key={`${amb.cell}_${idx}`}
+                                    style={{ borderBottom: "1px solid var(--border-color)" }}
+                                  >
+                                    <td style={{ padding: "6px 10px", fontFamily: "monospace" }}>
+                                      {amb.cell}
+                                    </td>
+                                    <td style={{ padding: "6px 10px", fontWeight: 500 }}>
+                                      {amb.column_name}
+                                    </td>
+                                    <td style={{ padding: "6px 10px" }}>
+                                      <code>{amb.value}</code>
+                                    </td>
+                                    <td style={{ padding: "6px 10px" }}>{amb.reason}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Bảng 3: Cảnh báo dòng trùng lặp */}
+                      {cleanPreview.duplicate_groups.length > 0 && (
+                        <div className="panel-card" style={{ marginBottom: 0 }}>
+                          <h3 style={{ margin: "0 0 8px 0", color: "#dc2626" }}>
+                            Phát Hiện Trùng Khóa ({cleanPreview.key_column_used}) —{" "}
+                            {cleanPreview.duplicate_groups.length} nhóm
+                          </h3>
+                          <ul style={{ margin: 0, paddingLeft: "20px", fontSize: "0.85rem" }}>
+                            {cleanPreview.duplicate_groups.map((dg) => (
+                              <li key={dg.key_value} style={{ marginBottom: "4px" }}>
+                                Giá trị <code>{dg.key_value}</code> lặp lại tại các dòng:{" "}
+                                <strong>{dg.rows.join(", ")}</strong>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
+
+              {toolMode === "msc" && (
+                <>
               <div className="panel-card" style={{ marginBottom: 0 }}>
                 <h3 style={{ marginBottom: "10px" }}>1. Tra Cứu Từ Cổng Mua Sắm Công (Công Khai)</h3>
                 <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
@@ -1751,17 +2489,41 @@ function App() {
                     </div>
 
                     {lastPushResult && (
-                      <div className="conn-banner ok" style={{ display: "block" }}>
-                        <strong>
-                          ✓ {lastPushResult.action === "updated" ? "Đã cập nhật" : "Đã thêm mới"} dòng{" "}
-                          {lastPushResult.row_index}
-                        </strong>{" "}
-                        trong <code>{lastPushResult.file}</code> ({lastPushResult.sheet}) —{" "}
-                        {lastPushResult.written_columns.length} cột đã ghi. Dữ liệu đã được nạp lại!
+                      <div
+                        className="conn-banner ok"
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          flexWrap: "wrap",
+                          gap: "8px",
+                        }}
+                      >
+                        <span>
+                          <strong>
+                            ✓ {lastPushResult.action === "updated" ? "Đã cập nhật" : "Đã thêm mới"} dòng{" "}
+                            {lastPushResult.row_index}
+                          </strong>{" "}
+                          trong <code>{lastPushResult.file}</code> ({lastPushResult.sheet}) —{" "}
+                          {lastPushResult.written_columns.length} cột đã ghi. Dữ liệu đã được nạp lại!
+                        </span>
+                        {lastPushResult.checkpoint_id && (
+                          <button
+                            type="button"
+                            className="secondary-btn"
+                            style={{ padding: "4px 10px", fontSize: "0.8rem" }}
+                            onClick={() => handleUndoCheckpoint(lastPushResult.checkpoint_id!)}
+                            disabled={undoingId === lastPushResult.checkpoint_id}
+                          >
+                            <RotateCcw size={13} /> Hoàn tác
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>
                 </div>
+              )}
+                </>
               )}
             </div>
           )}
@@ -2016,6 +2778,133 @@ function App() {
                       {savingDesktop ? "Đang lưu..." : "Lưu Giao Diện"}
                     </button>
                   </div>
+                </div>
+
+                {/* Card: Quản lý Bản Sao Lưu & Hoàn Tác (Checkpoint) */}
+                <div className="panel-card" style={{ marginBottom: 0 }}>
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      marginBottom: "10px",
+                      flexWrap: "wrap",
+                      gap: "8px",
+                    }}
+                  >
+                    <h3 style={{ margin: 0 }}>Bản Sao Lưu & Hoàn Tác (Checkpoint)</h3>
+                    <div style={{ display: "flex", gap: "6px" }}>
+                      <button
+                        type="button"
+                        className="secondary-btn"
+                        style={{ padding: "4px 8px", fontSize: "0.78rem" }}
+                        onClick={loadCheckpoints}
+                        disabled={loadingCheckpoints}
+                      >
+                        <RotateCw size={13} /> Làm mới
+                      </button>
+                      {checkpoints?.backup_dir && (
+                        <button
+                          type="button"
+                          className="secondary-btn"
+                          style={{ padding: "4px 8px", fontSize: "0.78rem" }}
+                          onClick={() => api.openFolder(checkpoints.backup_dir)}
+                          title={checkpoints.backup_dir}
+                        >
+                          <FolderOpen size={13} /> Mở thư mục
+                        </button>
+                      )}
+                      {(checkpoints?.count || 0) > 0 && (
+                        <button
+                          type="button"
+                          className="secondary-btn"
+                          style={{ padding: "4px 8px", fontSize: "0.78rem", color: "#dc2626" }}
+                          onClick={handleClearAllCheckpoints}
+                        >
+                          <Trash2 size={13} /> Xóa tất cả
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <p className="field-hint" style={{ marginBottom: "10px" }}>
+                    Tự động lưu trước mỗi thao tác ghi Excel/Word (giữ tối đa 10 bản hoặc 100 MB). Đang có{" "}
+                    <strong>{checkpoints?.count || 0}</strong> bản sao lưu (
+                    <strong>{formatBytes(checkpoints?.total_size_bytes || 0)}</strong>). Bạn có thể xóa tay bất
+                    cứ lúc nào nếu hồ sơ chứa dữ liệu nhạy cảm.
+                  </p>
+
+                  {checkpoints && checkpoints.items.length > 0 ? (
+                    <div
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "8px",
+                        maxHeight: "300px",
+                        overflowY: "auto",
+                      }}
+                    >
+                      {checkpoints.items.map((cp) => (
+                        <div
+                          key={cp.checkpoint_id}
+                          style={{
+                            border: "1px solid var(--border-color)",
+                            borderRadius: "8px",
+                            padding: "8px 10px",
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            gap: "8px",
+                          }}
+                        >
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div
+                              style={{
+                                fontWeight: 600,
+                                fontSize: "0.83rem",
+                                whiteSpace: "nowrap",
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                              }}
+                              title={cp.label}
+                            >
+                              {cp.label}
+                            </div>
+                            <div style={{ fontSize: "0.75rem", opacity: 0.75 }}>
+                              {cp.timestamp.replace("T", " ").slice(0, 19)} •{" "}
+                              {formatBytes(cp.size_bytes)} • {cp.files.join(", ")}
+                            </div>
+                          </div>
+                          <div style={{ display: "flex", gap: "6px", flexShrink: 0 }}>
+                            <button
+                              type="button"
+                              className="secondary-btn"
+                              style={{ padding: "4px 8px", fontSize: "0.78rem" }}
+                              onClick={() => handleUndoCheckpoint(cp.checkpoint_id)}
+                              disabled={undoingId === cp.checkpoint_id}
+                              title="Khôi phục file về thời điểm trước thao tác này"
+                            >
+                              <RotateCcw size={13} />
+                              {undoingId === cp.checkpoint_id ? "..." : "Hoàn tác"}
+                            </button>
+                            <button
+                              type="button"
+                              className="secondary-btn"
+                              style={{ padding: "4px 8px", fontSize: "0.78rem" }}
+                              onClick={() => handleDeleteCheckpoint(cp.checkpoint_id)}
+                              title="Xóa bản sao lưu này"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="field-hint" style={{ fontStyle: "italic" }}>
+                      Chưa có bản sao lưu nào.
+                    </div>
+                  )}
                 </div>
               </div>
             </div>

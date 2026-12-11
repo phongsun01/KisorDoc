@@ -24,6 +24,7 @@ class AppConfig(BaseModel):
     DefaultShow: str = "{TT}"
     DefaultKeyId: str = "ID"
     FallbackTableFile: str = ""
+    CheckpointFolder: str = ".kisordoc_checkpoints"
 
     @property
     def data_path(self) -> Path:
@@ -36,6 +37,11 @@ class AppConfig(BaseModel):
     @property
     def output_path(self) -> Path:
         return Path(self.ProjectPath) / self.FileFolder
+
+    @property
+    def checkpoint_path(self) -> Path:
+        p = Path(self.CheckpointFolder)
+        return p if p.is_absolute() else (Path(self.ProjectPath) / p)
 
 
 def load_config() -> AppConfig:
@@ -60,6 +66,7 @@ def load_config() -> AppConfig:
         "DEFAULT_SHOW": "DefaultShow",
         "DEFAULT_KEY_ID": "DefaultKeyId",
         "FALLBACK_TABLE_FILE": "FallbackTableFile",
+        "CHECKPOINT_FOLDER": "CheckpointFolder",
     }
 
     data = {}

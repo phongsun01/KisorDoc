@@ -892,6 +892,143 @@ def msc_push_to_excel(body: MscPushExcelRequest, request: Request):
 
 
 # ──────────────────────────────────────────────────────────────────────────────
+# Checkpoints (Sao lưu / Hoàn tác) & Làm sạch Excel Offline — Đợt 1
+# ──────────────────────────────────────────────────────────────────────────────
+
+class CheckpointUndoRequest(BaseModel):
+    force: bool = False
+
+
+class ExcelCleanPreviewRequest(BaseModel):
+    filename:   str
+    sheet_name: str
+    key_column: str = ""
+
+
+class ExcelCleanApplyRequest(BaseModel):
+    filename:            str
+    sheet_name:          str
+    key_column:          str = ""
+    selected_change_ids: Optional[List[str]] = None
+    remove_empty_rows:   bool = False
+    expected_sha256:     str = ""
+
+
+@app.get("/checkpoints", tags=["checkpoints"])
+def api_list_checkpoints(request: Request):
+    """Liệt kê các bản sao lưu hiện có cùng tổng dung lượng (chỉ loopback)."""
+    _require_loopback(request)
+    try:
+        from kisorlib.checkpoint import list_checkpoints
+
+        cfg = load_config()
+        return list_checkpoints(cfg.checkpoint_path)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/checkpoints/{checkpoint_id}/undo", tags=["checkpoints"])
+def api_undo_checkpoint(
+    checkpoint_id: str,
+    request: Request,
+    body: Optional[CheckpointUndoRequest] = None,
+):
+    """Khôi phục file từ bản sao lưu; cảnh báo nếu file đã bị sửa tay mới hơn (chỉ loopback)."""
+    _require_loopback(request)
+    try:
+        from kisorlib.checkpoint import restore_checkpoint
+
+        cfg = load_config()
+        force = bool(body.force) if body else False
+        return restore_checkpoint(checkpoint_id, cfg.checkpoint_path, force=force)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.delete("/checkpoints/{checkpoint_id}", tags=["checkpoints"])
+def api_delete_checkpoint(checkpoint_id: str, request: Request):
+    """Xóa 1 bản sao lưu cụ thể (chỉ loopback)."""
+    _require_loopback(request)
+    try:
+        from kisorlib.checkpoint import delete_checkpoint
+
+        cfg = load_config()
+        return delete_checkpoint(checkpoint_id, cfg.checkpoint_path)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.delete("/checkpoints", tags=["checkpoints"])
+def api_clear_checkpoints(request: Request):
+    """Xóa toàn bộ các bản sao lưu trên đĩa (chỉ loopback)."""
+    _require_loopback(request)
+    try:
+        from kisorlib.checkpoint import clear_all_checkpoints
+
+        cfg = load_config()
+        return clear_all_checkpoints(cfg.checkpoint_path)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/excel/clean-preview", tags=["excel"])
+def api_excel_clean_preview(body: ExcelCleanPreviewRequest, request: Request):
+    """Quét và xem trước (dry-run) các ô cần chuẩn hóa & ô mơ hồ bị bỏ qua (chỉ loopback)."""
+    _require_loopback(request)
+    try:
+        from kisorlib.excel_cleaner import preview_clean_excel
+
+        cfg = load_config()
+        return preview_clean_excel(
+            cfg=cfg,
+            filename=body.filename,
+            sheet_name=body.sheet_name,
+            key_column=body.key_column,
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/excel/clean-apply", tags=["excel"])
+def api_excel_clean_apply(body: ExcelCleanApplyRequest, request: Request):
+    """Chụp bản sao lưu và áp dụng làm sạch file Excel (chỉ loopback)."""
+    _require_loopback(request)
+    try:
+        from kisorlib.excel_cleaner import apply_clean_excel
+
+        cfg = load_config()
+        return apply_clean_excel(
+            cfg=cfg,
+            filename=body.filename,
+            sheet_name=body.sheet_name,
+            key_column=body.key_column,
+            selected_change_ids=body.selected_change_ids,
+            remove_empty_rows=body.remove_empty_rows,
+            expected_sha256=body.expected_sha256,
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+# ──────────────────────────────────────────────────────────────────────────────
 # Entry point (chạy độc lập, không qua runner.py)
 # ──────────────────────────────────────────────────────────────────────────────
 

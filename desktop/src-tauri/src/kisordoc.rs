@@ -66,6 +66,27 @@ pub struct MscPushExcelRequest {
     pub match_value: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExcelCleanPreviewRequest {
+    pub filename: String,
+    pub sheet_name: String,
+    #[serde(default)]
+    pub key_column: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExcelCleanApplyRequest {
+    pub filename: String,
+    pub sheet_name: String,
+    #[serde(default)]
+    pub key_column: String,
+    pub selected_change_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub remove_empty_rows: bool,
+    #[serde(default)]
+    pub expected_sha256: String,
+}
+
 fn base_url(api_url: &str) -> String {
     api_url.trim().trim_end_matches('/').to_string()
 }
@@ -341,6 +362,92 @@ pub async fn msc_push_to_excel(
         .send()
         .await
         .map_err(|e| AppError::Other(format!("Lỗi gọi /msc/push-to-excel: {}", e)))?;
+    handle_response(resp).await
+}
+
+pub async fn list_checkpoints(
+    client: &reqwest::Client,
+    api_url: &str,
+) -> Result<serde_json::Value, AppError> {
+    let url = format!("{}/checkpoints", base_url(api_url));
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi gọi GET /checkpoints: {}", e)))?;
+    handle_response(resp).await
+}
+
+pub async fn undo_checkpoint(
+    client: &reqwest::Client,
+    api_url: &str,
+    checkpoint_id: &str,
+    force: bool,
+) -> Result<serde_json::Value, AppError> {
+    let url = format!("{}/checkpoints/{}/undo", base_url(api_url), checkpoint_id);
+    let resp = client
+        .post(&url)
+        .json(&serde_json::json!({ "force": force }))
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi gọi hoàn tác checkpoint {}: {}", checkpoint_id, e)))?;
+    handle_response(resp).await
+}
+
+pub async fn delete_checkpoint(
+    client: &reqwest::Client,
+    api_url: &str,
+    checkpoint_id: &str,
+) -> Result<serde_json::Value, AppError> {
+    let url = format!("{}/checkpoints/{}", base_url(api_url), checkpoint_id);
+    let resp = client
+        .delete(&url)
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi xóa checkpoint {}: {}", checkpoint_id, e)))?;
+    handle_response(resp).await
+}
+
+pub async fn clear_checkpoints(
+    client: &reqwest::Client,
+    api_url: &str,
+) -> Result<serde_json::Value, AppError> {
+    let url = format!("{}/checkpoints", base_url(api_url));
+    let resp = client
+        .delete(&url)
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi xóa toàn bộ checkpoints: {}", e)))?;
+    handle_response(resp).await
+}
+
+pub async fn excel_clean_preview(
+    client: &reqwest::Client,
+    api_url: &str,
+    req: &ExcelCleanPreviewRequest,
+) -> Result<serde_json::Value, AppError> {
+    let url = format!("{}/excel/clean-preview", base_url(api_url));
+    let resp = client
+        .post(&url)
+        .json(req)
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi gọi /excel/clean-preview: {}", e)))?;
+    handle_response(resp).await
+}
+
+pub async fn excel_clean_apply(
+    client: &reqwest::Client,
+    api_url: &str,
+    req: &ExcelCleanApplyRequest,
+) -> Result<serde_json::Value, AppError> {
+    let url = format!("{}/excel/clean-apply", base_url(api_url));
+    let resp = client
+        .post(&url)
+        .json(req)
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi gọi /excel/clean-apply: {}", e)))?;
     handle_response(resp).await
 }
 

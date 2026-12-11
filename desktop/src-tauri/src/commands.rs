@@ -1,7 +1,8 @@
 use crate::errors::AppError;
 use crate::kisordoc::{
-    self, KisorGenerateRequest, KisorJobCreated, KisorOption, KisorPackage, KisorProjectConfig,
-    KisorRepeatMembersResponse, KisorTemplate, MscPushExcelRequest,
+    self, ExcelCleanApplyRequest, ExcelCleanPreviewRequest, KisorGenerateRequest, KisorJobCreated,
+    KisorOption, KisorPackage, KisorProjectConfig, KisorRepeatMembersResponse, KisorTemplate,
+    MscPushExcelRequest,
 };
 use crate::models::AppConfig;
 use crate::state::AppState;
@@ -160,6 +161,59 @@ pub async fn kisor_msc_push_to_excel(
 ) -> Result<serde_json::Value, AppError> {
     let url = state.get_config().kisor_api_url;
     kisordoc::msc_push_to_excel(&state.http_client, &url, &request).await
+}
+
+#[tauri::command]
+pub async fn kisor_list_checkpoints(
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, AppError> {
+    let url = state.get_config().kisor_api_url;
+    kisordoc::list_checkpoints(&state.http_client, &url).await
+}
+
+#[tauri::command]
+pub async fn kisor_undo_checkpoint(
+    checkpoint_id: String,
+    force: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, AppError> {
+    let url = state.get_config().kisor_api_url;
+    kisordoc::undo_checkpoint(&state.http_client, &url, &checkpoint_id, force.unwrap_or(false)).await
+}
+
+#[tauri::command]
+pub async fn kisor_delete_checkpoint(
+    checkpoint_id: String,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, AppError> {
+    let url = state.get_config().kisor_api_url;
+    kisordoc::delete_checkpoint(&state.http_client, &url, &checkpoint_id).await
+}
+
+#[tauri::command]
+pub async fn kisor_clear_checkpoints(
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, AppError> {
+    let url = state.get_config().kisor_api_url;
+    kisordoc::clear_checkpoints(&state.http_client, &url).await
+}
+
+#[tauri::command]
+pub async fn kisor_excel_clean_preview(
+    request: ExcelCleanPreviewRequest,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, AppError> {
+    let url = state.get_config().kisor_api_url;
+    kisordoc::excel_clean_preview(&state.http_client, &url, &request).await
+}
+
+#[tauri::command]
+pub async fn kisor_excel_clean_apply(
+    request: ExcelCleanApplyRequest,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, AppError> {
+    let url = state.get_config().kisor_api_url;
+    kisordoc::excel_clean_apply(&state.http_client, &url, &request).await
 }
 
 #[tauri::command]

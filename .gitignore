@@ -8,6 +8,7 @@ __pycache__/
 *.bak
 reports/
 scratch/
+.kisordoc_checkpoints/
 
 # Desktop (Tauri v2 + Vite + Rust)
 desktop/node_modules/
