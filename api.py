@@ -1095,6 +1095,110 @@ def api_ai_list_models(
 
 
 # ──────────────────────────────────────────────────────────────────────────────
+# Trợ lý AI — Đợt 2B (OCR Offline, Đọc PDF/Ảnh đẩy Excel & Rà soát dữ liệu gói)
+# ──────────────────────────────────────────────────────────────────────────────
+
+class AiExtractPreviewRequest(BaseModel):
+    file_path:       str
+    target_filename: str
+    target_sheet:    str
+    provider:        str = "gemini"
+    base_url:        str = ""
+    model:           str = ""
+    extract_mode:    str = "auto"
+    max_file_mb:     int = 15
+    max_pdf_pages:   int = 20
+
+
+class AiAuditPackageRequest(BaseModel):
+    option:        str
+    package_label: str
+    provider:      str = "gemini"
+    base_url:      str = ""
+    model:         str = ""
+    include_ai:    bool = True
+
+
+@app.get("/ai/ocr-status", tags=["ai"])
+def api_ai_ocr_status(request: Request):
+    """Kiểm tra trạng thái Windows WinRT OCR và gói ngôn ngữ Tiếng Việt (vi-VN) trên máy đích."""
+    _require_loopback(request)
+    try:
+        from kisorlib.ocr_offline import check_winrt_ocr_vi
+
+        return check_winrt_ocr_vi()
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/ai/extract-to-excel-preview", tags=["ai"])
+def api_ai_extract_to_excel_preview(
+    body: AiExtractPreviewRequest,
+    request: Request,
+    x_ai_api_key: Optional[str] = Header(default=None, alias="X-AI-API-Key"),
+):
+    """Đọc PDF/Ảnh hồ sơ bằng AI Vision hoặc Offline OCR và map sang cột Excel (chỉ loopback)."""
+    _require_loopback(request)
+    try:
+        from kisorlib.ai_extract import extract_document_to_row
+
+        cfg = load_config()
+        return extract_document_to_row(
+            cfg=cfg,
+            file_path=body.file_path,
+            target_filename=body.target_filename,
+            target_sheet=body.target_sheet,
+            provider=body.provider,
+            api_key=x_ai_api_key or "",
+            base_url=body.base_url,
+            model=body.model,
+            extract_mode=body.extract_mode,
+            max_file_mb=body.max_file_mb,
+            max_pdf_pages=body.max_pdf_pages,
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        from kisorlib.ai_client import AiClientError
+
+        if isinstance(exc, AiClientError):
+            raise HTTPException(status_code=exc.status_code, detail=str(exc))
+        raise HTTPException(status_code=502, detail=f"Lỗi phân tích tài liệu bằng AI: {exc}")
+
+
+@app.post("/ai/audit-package", tags=["ai"])
+def api_ai_audit_package(
+    body: AiAuditPackageRequest,
+    request: Request,
+    x_ai_api_key: Optional[str] = Header(default=None, alias="X-AI-API-Key"),
+):
+    """Rà soát bất thường logic của gói thầu đang chọn (Quy tắc tất định + AI, chỉ loopback)."""
+    _require_loopback(request)
+    try:
+        from kisorlib.ai_extract import audit_package_row
+
+        cfg = load_config()
+        return audit_package_row(
+            cfg=cfg,
+            option=body.option,
+            package_label=body.package_label,
+            provider=body.provider,
+            api_key=x_ai_api_key or "",
+            base_url=body.base_url,
+            model=body.model,
+            include_ai=body.include_ai,
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        from kisorlib.ai_client import AiClientError
+
+        if isinstance(exc, AiClientError):
+            raise HTTPException(status_code=exc.status_code, detail=str(exc))
+        raise HTTPException(status_code=502, detail=f"Lỗi rà soát gói thầu: {exc}")
+
+
+# ──────────────────────────────────────────────────────────────────────────────
 # Entry point (chạy độc lập, không qua runner.py)
 # ──────────────────────────────────────────────────────────────────────────────
 

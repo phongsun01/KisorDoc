@@ -47,6 +47,64 @@ export interface AiTestConnectionResult {
   latency_ms: number;
 }
 
+export interface AiUsageInfo {
+  provider: string;
+  model: string;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  estimated_cost_usd: number;
+  cost_known: boolean;
+  is_cloud: boolean;
+  latency_ms: number;
+}
+
+export interface WinRtOcrStatus {
+  available: boolean;
+  has_vietnamese: boolean;
+  languages: string[];
+  selected_language: string | null;
+  install_hint: string;
+}
+
+export interface AiExtractPreviewResponse {
+  ok: boolean;
+  source_file: string;
+  target_file: string;
+  target_sheet: string;
+  sheet_columns: string[];
+  method_used: string;
+  doc_type: string;
+  summary: string;
+  fields: Record<string, string | number>;
+  confidence: Record<string, "high" | "medium" | "low" | string>;
+  notes: string[];
+  warnings: string[];
+  ocr_preview: string;
+  usage: AiUsageInfo;
+}
+
+export interface AiAuditIssue {
+  severity: "error" | "warning" | "info" | string;
+  field: string;
+  message: string;
+  suggestion: string;
+  source: "rule" | "ai" | string;
+}
+
+export interface AiAuditPackageResponse {
+  ok: boolean;
+  option: string;
+  package_label: string;
+  package_id: string;
+  sheet: string;
+  filled_columns_count: number;
+  empty_columns_count: number;
+  summary: string;
+  issues: AiAuditIssue[];
+  usage: AiUsageInfo | null;
+}
+
 export interface KisorProjectConfig {
   project_path: string;
   data_folder: string;
@@ -394,5 +452,28 @@ export const api = {
   }) =>
     invoke<{ provider: string; models: string[] }>("ai_list_models", {
       payload: { ...payload, ai_model: "" },
+    }),
+  aiOcrStatus: () => invoke<WinRtOcrStatus>("ai_ocr_status"),
+  aiExtractToExcelPreview: (payload: {
+    filePath: string;
+    targetFilename: string;
+    targetSheet: string;
+    extractMode?: string;
+  }) =>
+    invoke<AiExtractPreviewResponse>("ai_extract_to_excel_preview", {
+      filePath: payload.filePath,
+      targetFilename: payload.targetFilename,
+      targetSheet: payload.targetSheet,
+      extractMode: payload.extractMode ?? "auto",
+    }),
+  aiAuditPackage: (payload: {
+    option: string;
+    packageLabel: string;
+    includeAi?: boolean;
+  }) =>
+    invoke<AiAuditPackageResponse>("ai_audit_package", {
+      option: payload.option,
+      packageLabel: payload.packageLabel,
+      includeAi: payload.includeAi ?? true,
     }),
 };

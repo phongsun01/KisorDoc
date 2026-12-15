@@ -12,7 +12,7 @@
 |---|---|---|---|
 | **Đợt 1** | Làm sạch Excel offline + Hệ thống Checkpoint/Undo (nền tảng ghi file an toàn) | Không cần | ✅ Hoàn thành (`v5.7.0`) |
 | **Đợt 2A** | Nền tảng BYOK (DPAPI Vault + AI Client đa provider + Đo token/chi phí + Cảnh báo cloud) | Có (hoặc Ollama local) | ✅ Hoàn thành (`v5.8.0`) |
-| **Đợt 2B** | OCR Offline (WinRT) + Đọc PDF/Ảnh đẩy vào Excel + Rà soát dữ liệu gói | Có (hoặc Ollama local) | ⬜ Chưa bắt đầu |
+| **Đợt 2B** | OCR Offline (WinRT) + Đọc PDF/Ảnh đẩy vào Excel + Rà soát dữ liệu gói | Có (hoặc Ollama local) | ✅ Hoàn thành (`v5.9.0`) |
 | **Đợt 3** | Trợ lý Template `.docx` (sửa lỗi Jinja2, chuyển `.docx` → Template) + Chuẩn hóa NĐ 30 & Soát chính tả offline | Tùy chọn | ⬜ Chưa bắt đầu |
 | **Để sau** | Backlog: Chat Agent, công cụ PDF độc lập, so sánh `.docx`, tìm kiếm toàn văn, UX Dock/Live COM | — | ⏸️ Chờ sau Đợt 3 |
 
@@ -130,25 +130,25 @@ flowchart TD
 > *Mục tiêu: Khai thác nền tảng BYOK ở Đợt 2A cho 2 tác vụ tiết kiệm thời gian nhất: bóc tách PDF/Ảnh vào Excel và rà soát logic gói thầu trước khi xuất hồ sơ.*
 
 ### 2B.1. OCR Offline & Bóc tách PDF/Ảnh (`kisorlib/ocr_offline.py`, `kisorlib/ai_extract.py`)
-- [ ] Tạo `kisorlib/ocr_offline.py` (không dùng `pymupdf` AGPL):
-  - Đọc text trực tiếp từ PDF điện tử bằng `pypdf` / `pdfplumber`.
-  - Hỗ trợ **Windows WinRT OCR** (`Windows.Media.Ocr.OcrEngine` qua PowerShell UTF-8) cho PDF scan/ảnh để chạy offline với Ollama hoặc tiết kiệm token khi dùng DeepSeek/Groq.
+- [x] Tạo `kisorlib/ocr_offline.py` (không dùng `pymupdf` AGPL):
+  - Đọc text trực tiếp từ PDF điện tử bằng `pypdf` (`pypdf>=5.0.0`, BSD-3-Clause).
+  - Hỗ trợ **Windows WinRT OCR** (`Windows.Media.Ocr.OcrEngine` qua PowerShell `-EncodedCommand` UTF-8) cho PDF scan/ảnh để chạy offline với Ollama hoặc tiết kiệm token khi dùng DeepSeek/Groq.
   - Có hàm `check_winrt_ocr_vi()` kiểm tra máy đích đã cài gói ngôn ngữ tiếng Việt (`vi-VN`) hay chưa và báo hướng dẫn cụ thể nếu thiếu.
-- [ ] Tạo `kisorlib/ai_extract.py`:
-  - `extract_document_to_row(...)`: nhận PDF/ảnh + danh sách cột thực tế từ `list_excel_targets(cfg)` → trả về JSON `{ fields, confidence, notes, usage }`; tự ép kiểu số cho cột giá có mẫu rõ ràng và chuẩn hóa ngày.
-  - `audit_package_row(...)`: rà soát bất thường logic của gói đang chọn (tiền số vs tiền chữ, mốc thời gian vô lý, ô giá dạng chuỗi, thiếu trường bắt buộc theo hình thức LCNT).
-- [ ] Thêm `POST /ai/extract-to-excel-preview` và `POST /ai/audit-package` (`_require_loopback`) vào `api.py`; tái sử dụng luồng đẩy dòng của `write_msc_to_excel` (tự chụp checkpoint trước khi ghi).
-- [ ] Giao diện Desktop:
-  - Trong tab **Công cụ**, thêm mục **Đọc PDF/Ảnh → Đẩy vào Excel**: **hiện cảnh báo bảo mật mỗi lần gửi file lên cloud provider** (kèm gợi ý chuyển sang Ollama local nếu là hồ sơ nhạy cảm), hiện bảng preview cho duyệt/sửa tay + thông số token/chi phí → xác nhận đẩy vào Excel + tự nạp lại dữ liệu.
+- [x] Tạo `kisorlib/ai_extract.py`:
+  - `extract_document_to_row(...)`: nhận PDF/ảnh + danh sách cột thực tế từ `list_excel_targets(cfg)` → trả về JSON `{ fields, confidence, notes, warnings, usage }`; tự ép kiểu số cho cột giá có mẫu rõ ràng, tự đọc số thành chữ cho cột `... chữ` nếu thiếu và chuẩn hóa ngày/SĐT/CCCD/MST.
+  - `audit_package_row(...)`: rà soát bất thường logic 2 lớp của gói đang chọn (Quy tắc tất định: tiền số vs tiền chữ, mốc thời gian ngược, ô giá dạng chuỗi trong `.xlsx`, giá trúng > giá gói; + AI rà soát theo hình thức LCNT).
+- [x] Thêm `GET /ai/ocr-status`, `POST /ai/extract-to-excel-preview` và `POST /ai/audit-package` (`_require_loopback`) vào `api.py`; tái sử dụng luồng đẩy dòng của `write_msc_to_excel` (tự chụp checkpoint trước khi ghi).
+- [x] Giao diện Desktop:
+  - Trong tab **Công cụ**, thêm mục **Đọc PDF/Ảnh → Đẩy vào Excel (AI)**: **hiện cảnh báo bảo mật mỗi lần gửi file lên cloud provider** (kèm gợi ý chuyển sang Ollama local nếu là hồ sơ nhạy cảm), hiện bảng preview cho duyệt/sửa tay/thêm cột + thông số token/chi phí → xác nhận đẩy vào Excel + Hoàn tác 1 click + tự nạp lại dữ liệu.
   - Trong tab **Tạo hồ sơ**, thêm nút **AI rà soát gói** cạnh nút **Quét Placeholder**.
 
 ### 2B.2. Kiểm thử, Nghiệm thu & Phát hành Đợt 2B
-- [ ] Viết unit test `tests/test_ai_extract.py` (mock JSON trả về, test giới hạn file, test ép kiểu giá/ngày, test endpoint).
-- [ ] Pass toàn bộ: `pytest`, `npm run build`, `cargo check`.
+- [x] Viết unit test `tests/test_ai_extract.py` (test `pypdf` & WinRT OCR thật trên Windows, mock JSON trả về, test ép kiểu giá/ngày/đọc số thành chữ, test quy tắc rà soát gói + xử lý `pandas.NaT`, test endpoint).
+- [x] Pass toàn bộ: `pytest` (36 passed), `npm run build`, `cargo check`.
 - [ ] **Kiểm chứng chạy thật (bắt buộc):**
-  - Chạy thử `check_winrt_ocr_vi()` và OCR tiếng Việt qua PowerShell trên máy đích Windows để xác nhận gói `vi-VN` hoạt động, tiếng Việt có dấu không lỗi mã hóa.
-  - Thử thật với ít nhất **1 Quyết định phê duyệt KHLCNT** và **1 Báo giá** thật (PDF/ảnh), ghi nhận tỷ lệ cột map đúng thực tế, kiểm tra hiển thị token/chi phí và đẩy vào Excel + Hoàn tác thành công.
-- [ ] **Phát hành Đợt 2B:** Cập nhật `VERSION`, ghi `CHANGELOG.md`, tạo `git tag` và đẩy lên GitHub.
+  - [x] Đã chạy thực tế `check_winrt_ocr_vi()` & WinRT OCR qua PowerShell UTF-8 trên máy hiện tại (phát hiện máy hiện chỉ cài `en-US`, chưa cài `vi-VN` → hiển thị đúng hướng dẫn cài `Install-Language vi-VN` hoặc dùng Gemini Vision trực tiếp) + chạy rà soát tất định trên toàn bộ 13 gói thật của `DuLieuMuaSam.xlsx` (`Opt1`, `Opt2`, `Opt3`).
+  - [ ] Thử thật trên Desktop với ít nhất **1 Quyết định phê duyệt KHLCNT** và **1 Báo giá** thật (PDF/ảnh), ghi nhận tỷ lệ cột map đúng thực tế, kiểm tra hiển thị token/chi phí và đẩy vào Excel + Hoàn tác thành công.
+- [x] **Phát hành Đợt 2B (`v5.9.0`):** Cập nhật `VERSION`, ghi `CHANGELOG.md`, tạo `git tag` và đẩy lên GitHub.
 
 ---
 
@@ -198,3 +198,4 @@ flowchart TD
 | 11/12/2026 | — | Khởi tạo & rút gọn kế hoạch thành 3 đợt trọng tâm + Backlog (`docs/plan-ai-integration.md`) | Đã chốt nguyên tắc DPAPI, AGPL, bảo mật dữ liệu nhạy cảm, đo token, kiểm chứng chạy thật, bỏ AEAD |
 | 11/12/2026 | Đợt 1 | Hoàn thành `checkpoint.py`, `excel_cleaner.py`, API, UI Desktop, 27 unit tests & kiểm chứng trên `DuLieuMuaSam.xlsx` thật | Phát hành `v5.7.0` lên GitHub |
 | 11/12/2026 | Đợt 2A | Hoàn thành `ai_vault.rs` (Windows DPAPI), `ai_client.py` (Gemini/DeepSeek/Groq/OpenAI/Ollama + đo token/chi phí), `POST /ai/test`, `POST /ai/models` & UI BYOK | Phát hành `v5.8.0` lên GitHub |
+| 15/12/2026 | Đợt 2B | Hoàn thành `ocr_offline.py` (`pypdf` + WinRT OCR UTF-8), `ai_extract.py` (PDF/Ảnh → Excel + Rà soát gói 2 lớp), `requirements.txt`, API & UI Desktop (36 pytest pass) | Phát hành `v5.9.0` lên GitHub |

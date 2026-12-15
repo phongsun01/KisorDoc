@@ -25,12 +25,18 @@ import {
   ShieldAlert,
   Sparkles as CleanIcon,
   KeyRound,
+  FileUp,
+  Bot,
+  Plus,
 } from "lucide-react";
 import {
   api,
   AppConfig,
   AiConfigView,
   AiTestConnectionResult,
+  AiExtractPreviewResponse,
+  AiAuditPackageResponse,
+  WinRtOcrStatus,
   KisorProjectConfig,
   KisorOption,
   KisorPackage,
@@ -245,7 +251,7 @@ function App() {
   const [lastPushResult, setLastPushResult] = useState<MscPushExcelResult | null>(null);
 
   // Wave 1: Tools mode, Offline Excel Cleaner & Checkpoints
-  const [toolMode, setToolMode] = useState<"msc" | "cleaner">("cleaner");
+  const [toolMode, setToolMode] = useState<"msc" | "cleaner" | "ai_extract">("cleaner");
   const [cleanFile, setCleanFile] = useState("");
   const [cleanSheet, setCleanSheet] = useState("");
   const [cleanKeyCol, setCleanKeyCol] = useState("");
@@ -273,6 +279,25 @@ function App() {
     message: string;
     detail?: AiTestConnectionResult;
   } | null>(null);
+
+  // Wave 2B: PDF/Image -> Excel AI Extraction & Package Audit
+  const [ocrStatus, setOcrStatus] = useState<WinRtOcrStatus | null>(null);
+  const [extractDocPath, setExtractDocPath] = useState("");
+  const [extractTargetFile, setExtractTargetFile] = useState("");
+  const [extractTargetSheet, setExtractTargetSheet] = useState("");
+  const [extractMode, setExtractMode] = useState<"auto" | "vision" | "ocr_text">("auto");
+  const [extractLoading, setExtractLoading] = useState(false);
+  const [extractResult, setExtractResult] = useState<AiExtractPreviewResponse | null>(null);
+  const [extractEditedFields, setExtractEditedFields] = useState<Record<string, string | number>>({});
+  const [extractAddCol, setExtractAddCol] = useState("");
+  const [extractWriteMode, setExtractWriteMode] = useState<"append" | "update">("append");
+  const [extractMatchCol, setExtractMatchCol] = useState("KHLCNT_ID");
+  const [extractMatchVal, setExtractMatchVal] = useState("");
+  const [extractPushing, setExtractPushing] = useState(false);
+  const [extractPushResult, setExtractPushResult] = useState<MscPushExcelResult | null>(null);
+
+  const [auditingPackage, setAuditingPackage] = useState(false);
+  const [auditReport, setAuditReport] = useState<AiAuditPackageResponse | null>(null);
 
   const apiUrlError = validateApiUrl(config.kisor_api_url);
 
@@ -369,6 +394,151 @@ function App() {
     };
     init();
   }, []);
+
+  const loadOcrStatus = async () => {
+    try {
+      const st = await api.aiOcrStatus();
+      setOcrStatus(st);
+    } catch {
+      // Ignore when API offline
+    }
+  };
+
+  const handlePickExtractDocument = async () => {
+    try {
+      const picked = await openDialog({
+        multiple: false,
+        directory: false,
+        title: "Chọn tài liệu PDF hoặc Ảnh hồ sơ đấu thầu",
+        filters: [
+          {
+            name: "Tài liệu PDF & Ảnh",
+            extensions: ["pdf", "png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"],
+          },
+        ],
+      });
+      if (typeof picked === "string" && picked.trim()) {
+        setExtractDocPath(picked);
+        setExtractResult(null);
+        setExtractPushResult(null);
+      }
+    } catch (e: any) {
+      addToast("error", `Không thể chọn file: ${e}`);
+    }
+  };
+
+  const handleRunAiExtract = async () => {
+    if (!extractDocPath.trim()) {
+      addToast("warn", "Vui lòng chọn file PDF hoặc Ảnh cần bóc tách!");
+      return;
+    }
+    if (!extractTargetFile || !extractTargetSheet) {
+      addToast("warn", "Vui lòng chọn File Excel và Sheet đích!");
+      return;
+    }
+
+    const activeProv = savedAiConfig.ai_provider || "gemini";
+    const provInfo = AI_PROVIDER_PRESETS[activeProv];
+    if (provInfo?.requiresKey && !savedAiConfig.saved_providers.includes(activeProv)) {
+      addToast(
+        "warn",
+        `Chưa lưu API Key cho ${provInfo.label}. Vui lòng nhập và bấm 'Lưu Cấu Hình AI' trong tab Cài đặt trước!`
+      );
+      return;
+    }
+
+    // Cảnh báo dữ liệu nhạy cảm MỖI LẦN gửi file lên Cloud provider
+    if (activeProv !== "ollama") {
+      const fileNameOnly = extractDocPath.split(/[\\/]/).pop() || extractDocPath;
+      const confirmed = await ask(
+        `Bạn sắp gửi nội dung tài liệu '${fileNameOnly}' tới ${provInfo?.label || activeProv} (model: ${savedAiConfig.ai_model}) để bóc tách dữ liệu.\n\n⚠️ Cảnh báo bảo mật: Hồ sơ đấu thầu có thể chứa thông tin nhạy cảm (tên nhà thầu, mã số thuế, đơn giá...). Nếu không muốn dữ liệu rời khỏi máy, hãy hủy và chuyển sang Ollama (Chạy cục bộ) trong tab Cài đặt.\n\nTiếp tục gửi và phân tích tài liệu này?`,
+        { title: "Xác nhận gửi tài liệu lên Cloud AI", kind: "warning" }
+      );
+      if (!confirmed) return;
+    }
+
+    setExtractLoading(true);
+    setExtractResult(null);
+    setExtractPushResult(null);
+    try {
+      const res = await api.aiExtractToExcelPreview({
+        filePath: extractDocPath.trim(),
+        targetFilename: extractTargetFile,
+        targetSheet: extractTargetSheet,
+        extractMode,
+      });
+      setExtractResult(res);
+      setExtractEditedFields({ ...res.fields });
+      setExtractAddCol("");
+      // Gợi ý sẵn cột đối chiếu nếu có mã gói / KHLCNT / TBMT
+      if (res.fields["GoiThau_ID"]) {
+        setExtractMatchCol("GoiThau_ID");
+        setExtractMatchVal(String(res.fields["GoiThau_ID"]));
+      } else if (res.fields["Đăng tải TBMT"]) {
+        setExtractMatchCol("Đăng tải TBMT");
+        setExtractMatchVal(String(res.fields["Đăng tải TBMT"]));
+      } else if (res.fields["KHLCNT_ID"]) {
+        setExtractMatchCol("KHLCNT_ID");
+        setExtractMatchVal(String(res.fields["KHLCNT_ID"]));
+      }
+      addToast(
+        "success",
+        `Đã bóc tách ${Object.keys(res.fields).length} cột từ '${res.source_file}'!`
+      );
+    } catch (e: any) {
+      addToast("error", `Lỗi bóc tách tài liệu: ${e}`);
+    } finally {
+      setExtractLoading(false);
+    }
+  };
+
+  const handlePushExtractedToExcel = async () => {
+    if (!extractTargetFile || !extractTargetSheet) {
+      addToast("warn", "Vui lòng chọn File Excel và Sheet đích!");
+      return;
+    }
+    const nonEmptyCount = Object.values(extractEditedFields).filter(
+      (v) => v !== null && v !== undefined && String(v).trim() !== ""
+    ).length;
+    if (nonEmptyCount === 0) {
+      addToast("warn", "Không có cột dữ liệu nào để ghi vào Excel!");
+      return;
+    }
+
+    if (savedAiConfig.ai_confirm_before_write) {
+      const modeText =
+        extractWriteMode === "update"
+          ? `cập nhật dòng có '${extractMatchCol} = ${extractMatchVal}' (hoặc thêm mới nếu chưa có)`
+          : "thêm 1 dòng mới";
+      const ok = await ask(
+        `Xác nhận ${modeText} với ${nonEmptyCount} cột vào '${extractTargetFile}' (sheet '${extractTargetSheet}')?\n\nHệ thống sẽ tự động chụp bản sao lưu (Checkpoint) trước khi ghi để có thể Hoàn tác 1 click.`,
+        { title: "Xác nhận ghi dữ liệu AI vào Excel", kind: "info" }
+      );
+      if (!ok) return;
+    }
+
+    setExtractPushing(true);
+    setExtractPushResult(null);
+    try {
+      const res = await api.kisorMscPushToExcel({
+        filename: extractTargetFile,
+        sheet_name: extractTargetSheet,
+        fields: extractEditedFields,
+        match_column: extractWriteMode === "update" ? extractMatchCol : "",
+        match_value: extractWriteMode === "update" ? extractMatchVal : "",
+      });
+      setExtractPushResult(res);
+      addToast(
+        "success",
+        `${res.action === "updated" ? "Đã cập nhật" : "Đã thêm mới"} dòng ${res.row_index} trong ${res.file} (${res.sheet})!`
+      );
+      await Promise.all([refreshKisorApi(false, false), loadCheckpoints()]);
+    } catch (e: any) {
+      addToast("error", `Lỗi ghi Excel: ${e}`);
+    } finally {
+      setExtractPushing(false);
+    }
+  };
 
   const loadAiConfig = async () => {
     try {
@@ -523,6 +693,7 @@ function App() {
     }
     setLoadingMeta(true);
     setPlaceholderReport(null);
+    setAuditReport(null);
     try {
       const pkgs = await api.kisorGetPackages(optKey);
       setPackages(pkgs);
@@ -782,6 +953,56 @@ function App() {
     }
   };
 
+  const handleAuditPackage = async () => {
+    if (!selectedOption || !selectedPackage) {
+      addToast("warn", "Vui lòng chọn Quy trình và Gói dữ liệu trước khi rà soát!");
+      return;
+    }
+
+    const activeProv = savedAiConfig.ai_provider || "gemini";
+    const provInfo = AI_PROVIDER_PRESETS[activeProv];
+    const hasKeyOrLocal =
+      !provInfo?.requiresKey || savedAiConfig.saved_providers.includes(activeProv);
+
+    let useAi = hasKeyOrLocal;
+    if (useAi && activeProv !== "ollama") {
+      const confirmed = await ask(
+        `Gửi dữ liệu dòng gói thầu '${selectedPackage}' lên ${provInfo?.label || activeProv} (model: ${savedAiConfig.ai_model}) để rà soát logic?\n\n⚠️ Lưu ý bảo mật: Dữ liệu gói thầu (tên nhà thầu, MST, giá...) sẽ được gửi trực tiếp tới nhà cung cấp Cloud theo API Key của bạn. Nếu không muốn dữ liệu rời khỏi máy, hãy bấm Hủy và chuyển sang Ollama (Chạy cục bộ) trong tab Cài đặt.`,
+        { title: "Cảnh báo gửi dữ liệu gói thầu lên Cloud AI", kind: "warning" }
+      );
+      if (!confirmed) return;
+    } else if (!hasKeyOrLocal) {
+      addToast(
+        "info",
+        "Chưa lưu API Key trong Cài đặt — hệ thống sẽ chạy rà soát nhanh bằng bộ Quy tắc Offline."
+      );
+      useAi = false;
+    }
+
+    setAuditingPackage(true);
+    setAuditReport(null);
+    try {
+      const res = await api.aiAuditPackage({
+        option: selectedOption,
+        packageLabel: selectedPackage,
+        includeAi: useAi,
+      });
+      setAuditReport(res);
+      if (res.issues.length === 0) {
+        addToast("success", `Đã rà soát gói '${selectedPackage}': không phát hiện bất thường!`);
+      } else {
+        addToast(
+          "warn",
+          `Rà soát gói '${selectedPackage}': phát hiện ${res.issues.length} điểm cần lưu ý!`
+        );
+      }
+    } catch (e: any) {
+      addToast("error", `Lỗi rà soát gói thầu: ${e}`);
+    } finally {
+      setAuditingPackage(false);
+    }
+  };
+
   const handleRetryFailedJob = async () => {
     if (!activeJob?.result?.files) return;
     const failedList = activeJob.result.files
@@ -919,6 +1140,7 @@ function App() {
           targets[0];
         setTargetFile((prev) => prev || preferredFile.file);
         setCleanFile((prev) => prev || preferredFile.file);
+        setExtractTargetFile((prev) => prev || preferredFile.file);
         const preferredSheet =
           preferredFile.sheets.find((s) => s.name === "GoiThau") ||
           preferredFile.sheets.find(
@@ -928,6 +1150,7 @@ function App() {
         const sName = preferredSheet ? preferredSheet.name : "";
         setTargetSheet((prev) => prev || sName);
         setCleanSheet((prev) => prev || sName);
+        setExtractTargetSheet((prev) => prev || sName);
       }
     } catch (e) {
       console.error("Load excel targets error:", e);
@@ -1305,6 +1528,8 @@ function App() {
             onClick={() => {
               setActiveTab("tools");
               if (excelTargets.length === 0) loadExcelTargets();
+              loadAiConfig();
+              if (!ocrStatus) loadOcrStatus();
             }}
             title="Công cụ"
           >
@@ -1603,6 +1828,16 @@ function App() {
                     <button
                       className="secondary-btn"
                       style={{ flex: 1, justifyContent: "center" }}
+                      onClick={handleAuditPackage}
+                      disabled={auditingPackage || !selectedOption || !selectedPackage}
+                      title="Rà soát bất thường logic của gói thầu (ô giá dạng chuỗi, lệch tiền số vs tiền chữ, ngược trình tự ngày, thiếu trường theo hình thức LCNT)"
+                    >
+                      <Bot size={16} />
+                      {auditingPackage ? "Đang rà soát..." : "AI rà soát gói"}
+                    </button>
+                    <button
+                      className="secondary-btn"
+                      style={{ flex: 1, justifyContent: "center" }}
                       onClick={() => handleRunGenerate(true)}
                       disabled={submittingJob || selectedTemplates.length === 0}
                     >
@@ -1705,6 +1940,116 @@ function App() {
                         ))}
                       </div>
                     </details>
+                  )}
+                </div>
+              )}
+
+              {auditReport && (
+                <div className="panel-card" style={{ marginBottom: 0 }}>
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      marginBottom: "10px",
+                      flexWrap: "wrap",
+                      gap: "8px",
+                    }}
+                  >
+                    <div>
+                      <h3 style={{ margin: 0, display: "flex", alignItems: "center", gap: "8px" }}>
+                        <Bot size={17} /> Kết Quả Rà Soát Logic Gói: {auditReport.package_label}
+                      </h3>
+                      <div style={{ fontSize: "0.78rem", opacity: 0.78, marginTop: "2px" }}>
+                        Sheet <code>{auditReport.sheet}</code> ({auditReport.filled_columns_count}{" "}
+                        cột đã nhập / {auditReport.empty_columns_count} cột trống)
+                        {auditReport.usage && (
+                          <>
+                            {" "}
+                            • Model: <code>{auditReport.usage.model}</code> • Tokens:{" "}
+                            <strong>{auditReport.usage.prompt_tokens}</strong> in +{" "}
+                            <strong>{auditReport.usage.completion_tokens}</strong> out ={" "}
+                            <strong>{auditReport.usage.total_tokens}</strong> • Chi phí:{" "}
+                            <strong>
+                              {!auditReport.usage.is_cloud
+                                ? "$0 (Local)"
+                                : auditReport.usage.cost_known
+                                ? `$${auditReport.usage.estimated_cost_usd.toFixed(6)}`
+                                : "Chưa có bảng giá"}
+                            </strong>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      className="secondary-btn sm-btn"
+                      onClick={() => setAuditReport(null)}
+                    >
+                      Đóng
+                    </button>
+                  </div>
+
+                  {auditReport.issues.length === 0 ? (
+                    <div className="conn-banner ok" style={{ marginTop: 0 }}>
+                      <CheckCircle size={16} />
+                      <span>{auditReport.summary}</span>
+                    </div>
+                  ) : (
+                    <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                      <div style={{ fontSize: "0.85rem", fontWeight: 500 }}>
+                        {auditReport.summary}
+                      </div>
+                      {auditReport.issues.map((it, idx) => {
+                        const isErr = it.severity === "error";
+                        const isWarn = it.severity === "warning";
+                        const borderCol = isErr
+                          ? "rgba(220, 38, 38, 0.4)"
+                          : isWarn
+                          ? "rgba(217, 119, 6, 0.4)"
+                          : "rgba(37, 99, 235, 0.35)";
+                        const bgCol = isErr
+                          ? "rgba(220, 38, 38, 0.06)"
+                          : isWarn
+                          ? "rgba(217, 119, 6, 0.06)"
+                          : "rgba(37, 99, 235, 0.05)";
+                        return (
+                          <div
+                            key={idx}
+                            style={{
+                              border: `1px solid ${borderCol}`,
+                              background: bgCol,
+                              borderRadius: "8px",
+                              padding: "8px 12px",
+                              fontSize: "0.84rem",
+                            }}
+                          >
+                            <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+                              <strong>
+                                {isErr ? "❌ Lỗi:" : isWarn ? "⚠️ Cảnh báo:" : "ℹ️ Lưu ý:"}{" "}
+                                <code>{it.field}</code>
+                              </strong>
+                              <span
+                                style={{
+                                  fontSize: "0.7rem",
+                                  padding: "1px 6px",
+                                  borderRadius: "999px",
+                                  border: "1px solid var(--border-color)",
+                                  opacity: 0.8,
+                                }}
+                              >
+                                {it.source === "rule" ? "Quy tắc chính xác" : "AI phân tích"}
+                              </span>
+                            </div>
+                            <div style={{ marginTop: "4px" }}>{it.message}</div>
+                            {it.suggestion && (
+                              <div style={{ marginTop: "4px", fontSize: "0.8rem", opacity: 0.85 }}>
+                                💡 <strong>Gợi ý:</strong> {it.suggestion}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
                   )}
                 </div>
               )}
@@ -1984,6 +2329,19 @@ function App() {
                 </button>
                 <button
                   type="button"
+                  className={toolMode === "ai_extract" ? "primary-btn" : "secondary-btn"}
+                  onClick={() => {
+                    setToolMode("ai_extract");
+                    if (excelTargets.length === 0) loadExcelTargets();
+                    loadAiConfig();
+                    if (!ocrStatus) loadOcrStatus();
+                  }}
+                >
+                  <FileUp size={15} />
+                  Đọc PDF / Ảnh → Đẩy vào Excel (AI)
+                </button>
+                <button
+                  type="button"
                   className={toolMode === "msc" ? "primary-btn" : "secondary-btn"}
                   onClick={() => setToolMode("msc")}
                 >
@@ -1991,6 +2349,523 @@ function App() {
                   Tra cứu Mua sắm công → Excel
                 </button>
               </div>
+
+              {toolMode === "ai_extract" && (
+                <>
+                  <div className="panel-card" style={{ marginBottom: 0 }}>
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        marginBottom: "12px",
+                        flexWrap: "wrap",
+                        gap: "8px",
+                      }}
+                    >
+                      <h3 style={{ margin: 0 }}>
+                        Bóc Tách Hồ Sơ PDF / Ảnh → Dòng Excel (BYOK AI & Offline OCR)
+                      </h3>
+                      <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+                        <span
+                          style={{
+                            fontSize: "0.76rem",
+                            padding: "3px 9px",
+                            borderRadius: "999px",
+                            border: "1px solid var(--border-color)",
+                          }}
+                        >
+                          AI: <strong>{savedAiConfig.ai_provider}</strong> /{" "}
+                          <code>{savedAiConfig.ai_model}</code>
+                        </span>
+                        {ocrStatus && (
+                          <span
+                            style={{
+                              fontSize: "0.76rem",
+                              padding: "3px 9px",
+                              borderRadius: "999px",
+                              background: ocrStatus.has_vietnamese
+                                ? "rgba(22, 163, 74, 0.12)"
+                                : "rgba(217, 119, 6, 0.12)",
+                              color: ocrStatus.has_vietnamese ? "#15803d" : "#b45309",
+                            }}
+                            title={ocrStatus.install_hint || "Đã có WinRT OCR Tiếng Việt"}
+                          >
+                            WinRT OCR:{" "}
+                            {ocrStatus.has_vietnamese
+                              ? "✓ Có Tiếng Việt (vi-VN)"
+                              : `Chưa có vi-VN (${ocrStatus.languages.join(", ") || "trống"})`}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="form-group">
+                      <label>1. Chọn tệp tài liệu (Quyết định phê duyệt KHLCNT, Báo giá, TBMT, Hợp đồng...)</label>
+                      <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                        <input
+                          type="text"
+                          className="text-input"
+                          style={{ flex: 1, minWidth: "260px" }}
+                          value={extractDocPath}
+                          onChange={(e) => setExtractDocPath(e.target.value)}
+                          placeholder="Chọn file .pdf, .png, .jpg, .jpeg, .webp (tối đa theo giới hạn trong Cài đặt)..."
+                        />
+                        <button
+                          type="button"
+                          className="secondary-btn"
+                          onClick={handlePickExtractDocument}
+                        >
+                          <FolderOpen size={15} /> Chọn PDF / Ảnh
+                        </button>
+                      </div>
+                    </div>
+
+                    <div
+                      style={{
+                        display: "grid",
+                        gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
+                        gap: "12px",
+                        marginTop: "12px",
+                        alignItems: "end",
+                      }}
+                    >
+                      <div className="form-group">
+                        <label>2. File Excel đích</label>
+                        <select
+                          className="text-input"
+                          value={extractTargetFile}
+                          onChange={(e) => {
+                            const f = e.target.value;
+                            setExtractTargetFile(f);
+                            setExtractResult(null);
+                            const found = excelTargets.find((t) => t.file === f);
+                            const pref =
+                              found?.sheets.find((s) => s.name === "GoiThau") ||
+                              found?.sheets.find(
+                                (s) =>
+                                  !["config", "options", "workflow"].includes(
+                                    s.name.trim().toLowerCase()
+                                  )
+                              ) ||
+                              found?.sheets[0];
+                            setExtractTargetSheet(pref?.name || "");
+                          }}
+                        >
+                          {excelTargets.map((t) => (
+                            <option key={t.file} value={t.file}>
+                              {t.file}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="form-group">
+                        <label>3. Sheet đích (AI sẽ map đúng tên cột của sheet này)</label>
+                        <select
+                          className="text-input"
+                          value={extractTargetSheet}
+                          onChange={(e) => {
+                            setExtractTargetSheet(e.target.value);
+                            setExtractResult(null);
+                          }}
+                        >
+                          {(
+                            excelTargets.find((t) => t.file === extractTargetFile)?.sheets || []
+                          )
+                            .filter(
+                              (s) =>
+                                !["config", "options", "workflow"].includes(
+                                  s.name.trim().toLowerCase()
+                                )
+                            )
+                            .map((s) => (
+                              <option key={s.name} value={s.name}>
+                                {s.name} ({s.columns.length} cột)
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+
+                      <div className="form-group">
+                        <label>4. Chế độ đọc tài liệu</label>
+                        <select
+                          className="text-input"
+                          value={extractMode}
+                          onChange={(e) =>
+                            setExtractMode(e.target.value as "auto" | "vision" | "ocr_text")
+                          }
+                        >
+                          <option value="auto">
+                            Tự động (Gemini dùng Vision; model khác dùng pypdf/WinRT OCR)
+                          </option>
+                          <option value="vision">AI Vision trực tiếp (Đọc cả bảng scan & dấu)</option>
+                          <option value="ocr_text">
+                            OCR / Text Offline trước → Gửi văn bản cho AI (Tiết kiệm token)
+                          </option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <button
+                          type="button"
+                          className="primary-btn"
+                          style={{ width: "100%", justifyContent: "center" }}
+                          onClick={handleRunAiExtract}
+                          disabled={
+                            extractLoading ||
+                            !extractDocPath.trim() ||
+                            !extractTargetFile ||
+                            !extractTargetSheet
+                          }
+                        >
+                          <Bot size={15} />
+                          {extractLoading ? "Đang đọc & phân tích..." : "Phân Tích Bằng AI"}
+                        </button>
+                      </div>
+                    </div>
+
+                    {savedAiConfig.ai_provider !== "ollama" && (
+                      <div
+                        className="field-hint"
+                        style={{
+                          marginTop: "12px",
+                          padding: "8px 10px",
+                          borderRadius: "8px",
+                          border: "1px solid rgba(217, 119, 6, 0.35)",
+                          background: "rgba(217, 119, 6, 0.07)",
+                        }}
+                      >
+                        ⚠️ <strong>Cảnh báo dữ liệu nhạy cảm:</strong> Tài liệu bạn chọn sẽ được gửi
+                        tới <strong>{savedAiConfig.ai_provider}</strong> (giới hạn tối đa{" "}
+                        {savedAiConfig.ai_max_file_mb} MB / {savedAiConfig.ai_max_pdf_pages} trang
+                        PDF) và hệ thống sẽ hỏi xác nhận mỗi lần gửi. Với hồ sơ mật không được ra
+                        khỏi máy, hãy chuyển sang <strong>Ollama (Chạy cục bộ)</strong> trong Cài đặt.
+                      </div>
+                    )}
+
+                    {ocrStatus &&
+                      !ocrStatus.has_vietnamese &&
+                      (extractMode === "ocr_text" || savedAiConfig.ai_provider !== "gemini") && (
+                        <div
+                          className="field-hint"
+                          style={{
+                            marginTop: "8px",
+                            padding: "8px 10px",
+                            borderRadius: "8px",
+                            border: "1px solid rgba(220, 38, 38, 0.3)",
+                            background: "rgba(220, 38, 38, 0.05)",
+                          }}
+                        >
+                          ℹ️ {ocrStatus.install_hint}
+                        </div>
+                      )}
+                  </div>
+
+                  {extractResult && (
+                    <div className="generate-grid">
+                      {/* Cột trái: Bảng các cột đã bóc tách */}
+                      <div className="panel-card" style={{ marginBottom: 0 }}>
+                        <div
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "flex-start",
+                            gap: "8px",
+                            flexWrap: "wrap",
+                            marginBottom: "10px",
+                          }}
+                        >
+                          <div>
+                            <h3 style={{ margin: 0 }}>
+                              Kết Quả Bóc Tách: {extractResult.doc_type} (
+                              {Object.keys(extractEditedFields).length} cột)
+                            </h3>
+                            {extractResult.summary && (
+                              <div style={{ fontSize: "0.83rem", marginTop: "3px", opacity: 0.85 }}>
+                                {extractResult.summary}
+                              </div>
+                            )}
+                          </div>
+                          <span style={{ fontSize: "0.75rem", opacity: 0.78 }}>
+                            Phương thức: <code>{extractResult.method_used}</code>
+                          </span>
+                        </div>
+
+                        {/* Banner Token & Chi phí */}
+                        <div
+                          style={{
+                            fontSize: "0.79rem",
+                            padding: "7px 10px",
+                            borderRadius: "8px",
+                            background: "var(--bg-muted, rgba(0,0,0,0.03))",
+                            border: "1px solid var(--border-color)",
+                            marginBottom: "10px",
+                          }}
+                        >
+                          Model: <code>{extractResult.usage.model}</code> ({extractResult.usage.latency_ms}{" "}
+                          ms) • Tokens: <strong>{extractResult.usage.prompt_tokens}</strong> in +{" "}
+                          <strong>{extractResult.usage.completion_tokens}</strong> out ={" "}
+                          <strong>{extractResult.usage.total_tokens}</strong> tổng • Chi phí ước
+                          tính:{" "}
+                          <strong>
+                            {!extractResult.usage.is_cloud
+                              ? "$0 (Chạy cục bộ)"
+                              : extractResult.usage.cost_known
+                              ? `$${extractResult.usage.estimated_cost_usd.toFixed(6)}`
+                              : "Chưa có bảng giá tham khảo"}
+                          </strong>
+                        </div>
+
+                        {extractResult.warnings.map((w, i) => (
+                          <div
+                            key={i}
+                            className="field-hint"
+                            style={{ color: "#b45309", marginBottom: "8px" }}
+                          >
+                            ⚠️ {w}
+                          </div>
+                        ))}
+
+                        {extractResult.notes.length > 0 && (
+                          <ul
+                            style={{
+                              margin: "0 0 10px 0",
+                              paddingLeft: "18px",
+                              fontSize: "0.81rem",
+                              opacity: 0.88,
+                            }}
+                          >
+                            {extractResult.notes.map((n, idx) => (
+                              <li key={idx}>{n}</li>
+                            ))}
+                          </ul>
+                        )}
+
+                        <div
+                          style={{
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: "8px",
+                            maxHeight: "420px",
+                            overflowY: "auto",
+                            paddingRight: "4px",
+                          }}
+                        >
+                          {Object.entries(extractEditedFields).map(([col, val]) => {
+                            const conf = extractResult.confidence[col] || "medium";
+                            const confColor =
+                              conf === "high"
+                                ? "#15803d"
+                                : conf === "low"
+                                ? "#d97706"
+                                : "#2563eb";
+                            return (
+                              <div
+                                key={col}
+                                style={{
+                                  display: "grid",
+                                  gridTemplateColumns: "minmax(150px, 0.9fr) 1.4fr auto",
+                                  gap: "8px",
+                                  alignItems: "center",
+                                }}
+                              >
+                                <div style={{ fontSize: "0.82rem", fontWeight: 500 }}>
+                                  {col}{" "}
+                                  <span style={{ fontSize: "0.7rem", color: confColor }}>
+                                    ({conf === "high" ? "Cao" : conf === "low" ? "Thấp" : "TB"})
+                                  </span>
+                                </div>
+                                <input
+                                  type="text"
+                                  className="text-input"
+                                  value={String(val ?? "")}
+                                  onChange={(e) => {
+                                    const raw = e.target.value;
+                                    const origWasNum = typeof extractResult.fields[col] === "number";
+                                    const parsedVal =
+                                      origWasNum && /^-?\d+$/.test(raw.trim())
+                                        ? Number(raw.trim())
+                                        : raw;
+                                    setExtractEditedFields((prev) => ({
+                                      ...prev,
+                                      [col]: parsedVal,
+                                    }));
+                                  }}
+                                />
+                                <button
+                                  type="button"
+                                  className="secondary-btn"
+                                  style={{ padding: "4px 8px" }}
+                                  title="Bỏ cột này khỏi lượt ghi"
+                                  onClick={() =>
+                                    setExtractEditedFields((prev) => {
+                                      const next = { ...prev };
+                                      delete next[col];
+                                      return next;
+                                    })
+                                  }
+                                >
+                                  <Trash2 size={13} />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {/* Bổ sung thêm cột thủ công từ sheet nếu muốn */}
+                        <div style={{ display: "flex", gap: "8px", marginTop: "12px" }}>
+                          <select
+                            className="text-input"
+                            style={{ flex: 1 }}
+                            value={extractAddCol}
+                            onChange={(e) => setExtractAddCol(e.target.value)}
+                          >
+                            <option value="">-- Thêm cột khác trong sheet '{extractResult.target_sheet}' --</option>
+                            {extractResult.sheet_columns
+                              .filter((c) => c !== "TT" && !(c in extractEditedFields))
+                              .map((c) => (
+                                <option key={c} value={c}>
+                                  {c}
+                                </option>
+                              ))}
+                          </select>
+                          <button
+                            type="button"
+                            className="secondary-btn"
+                            disabled={!extractAddCol}
+                            onClick={() => {
+                              if (!extractAddCol) return;
+                              setExtractEditedFields((prev) => ({ ...prev, [extractAddCol]: "" }));
+                              setExtractAddCol("");
+                            }}
+                          >
+                            <Plus size={14} /> Thêm cột
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Cột phải: Chọn chế độ ghi vào Excel & Hoàn tác */}
+                      <div className="panel-card" style={{ marginBottom: 0 }}>
+                        <h3 style={{ marginTop: 0 }}>
+                          Đẩy Vào Excel: <code>{extractTargetFile}</code> ({extractTargetSheet})
+                        </h3>
+                        <div className="form-group">
+                          <label>Chế độ ghi dòng</label>
+                          <select
+                            className="text-input"
+                            value={extractWriteMode}
+                            onChange={(e) =>
+                              setExtractWriteMode(e.target.value as "append" | "update")
+                            }
+                          >
+                            <option value="append">
+                              Thêm 1 dòng mới vào cuối bảng (Tự tăng cột TT)
+                            </option>
+                            <option value="update">
+                              Cập nhật dòng trùng cột đối chiếu (Thêm mới nếu chưa có)
+                            </option>
+                          </select>
+                        </div>
+
+                        {extractWriteMode === "update" && (
+                          <div
+                            style={{
+                              display: "grid",
+                              gridTemplateColumns: "1fr 1fr",
+                              gap: "10px",
+                              marginTop: "12px",
+                            }}
+                          >
+                            <div className="form-group">
+                              <label>Cột đối chiếu</label>
+                              <select
+                                className="text-input"
+                                value={extractMatchCol}
+                                onChange={(e) => setExtractMatchCol(e.target.value)}
+                              >
+                                {extractResult.sheet_columns.map((c) => (
+                                  <option key={c} value={c}>
+                                    {c}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <div className="form-group">
+                              <label>Giá trị đối chiếu</label>
+                              <input
+                                type="text"
+                                className="text-input"
+                                value={extractMatchVal}
+                                onChange={(e) => setExtractMatchVal(e.target.value)}
+                                placeholder="VD: MS26-01 hoặc PL26..."
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        <p className="field-hint" style={{ marginTop: "10px" }}>
+                          Các cột giá đã được tự động chuyển sang <strong>số nguyên</strong> (tránh
+                          lỗi <code>|float</code> khi sinh Word). Hệ thống tự động tạo{" "}
+                          <strong>Checkpoint</strong> trước khi lưu Excel.
+                        </p>
+
+                        <div style={{ marginTop: "14px" }}>
+                          <button
+                            type="button"
+                            className="primary-btn"
+                            style={{ width: "100%", justifyContent: "center" }}
+                            onClick={handlePushExtractedToExcel}
+                            disabled={extractPushing}
+                          >
+                            {extractPushing ? "Đang sao lưu & ghi Excel..." : "Xác Nhận Đẩy Vào Excel"}
+                          </button>
+                        </div>
+
+                        {extractPushResult && (
+                          <div
+                            className="conn-banner ok"
+                            style={{
+                              marginTop: "12px",
+                              display: "flex",
+                              justifyContent: "space-between",
+                              alignItems: "center",
+                              flexWrap: "wrap",
+                              gap: "8px",
+                            }}
+                          >
+                            <span>
+                              <strong>
+                                ✓{" "}
+                                {extractPushResult.action === "updated"
+                                  ? "Đã cập nhật"
+                                  : "Đã thêm mới"}{" "}
+                                dòng {extractPushResult.row_index}
+                              </strong>{" "}
+                              trong <code>{extractPushResult.file}</code> (
+                              {extractPushResult.sheet}) —{" "}
+                              {extractPushResult.written_columns.length} cột đã ghi!
+                            </span>
+                            {extractPushResult.checkpoint_id && (
+                              <button
+                                type="button"
+                                className="secondary-btn"
+                                style={{ padding: "4px 10px", fontSize: "0.8rem" }}
+                                onClick={() =>
+                                  handleUndoCheckpoint(extractPushResult.checkpoint_id!)
+                                }
+                                disabled={undoingId === extractPushResult.checkpoint_id}
+                              >
+                                <RotateCcw size={13} /> Hoàn tác ngay
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
 
               {toolMode === "cleaner" && (
                 <>

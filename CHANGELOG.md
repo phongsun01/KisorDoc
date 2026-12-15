@@ -1,5 +1,16 @@
 # Changelog
 
+## [5.9.0] - 2026-12-15
+
+### Added
+- **Bóc tách PDF / Ảnh → Dòng Excel bằng BYOK AI & Offline OCR — Đợt 2B (`kisorlib/ocr_offline.py`, `kisorlib/ai_extract.py`, `api.py`, `desktop/`):**
+  - Trích xuất văn bản offline bằng `pypdf` (BSD-3-Clause, không vướng AGPL) cho PDF điện tử và **Windows WinRT OCR** (`Windows.Media.Ocr.OcrEngine` qua PowerShell `-EncodedCommand` UTF-8) cho PDF scan / ảnh; kèm `GET /ai/ocr-status` (`check_winrt_ocr_vi()`) phát hiện máy chưa cài gói ngôn ngữ `vi-VN` và hướng dẫn cài đặt hoặc chuyển sang Gemini Vision trực tiếp.
+  - Công cụ **Đọc PDF / Ảnh → Đẩy vào Excel (AI)** trong tab **Công cụ**: tự động map dữ liệu vào đúng tên cột của sheet đích, ép kiểu số nguyên cho cột giá (tránh lỗi `|float`), tự điền gợi ý cột `... chữ`, chuẩn hóa ngày `dd/MM/yyyy` & SĐT/CCCD/MST, hiển thị độ tin cậy từng cột + số token/chi phí USD, **hỏi xác nhận cảnh báo dữ liệu nhạy cảm mỗi lần gửi file lên Cloud AI**, và đẩy vào Excel kèm **Checkpoint Hoàn tác 1 click**.
+- **Rà soát logic dữ liệu gói thầu 2 lớp (`POST /ai/audit-package`, nút `AI rà soát gói` trong tab Tạo hồ sơ):**
+  - Lớp 1 (Quy tắc tất định offline): bắt chính xác ô giá lưu dạng chuỗi trong `.xlsx`, lệch số tiền bằng số vs bằng chữ (hỗ trợ đồng nhất phương ngữ `lăm`/`năm`, `ngàn`/`nghìn`...), Giá trúng thầu > Giá gói thầu, và ngược trình tự ngày giữa các mốc đấu thầu.
+  - Lớp 2 (AI phân tích nghiệp vụ): kiểm tra sự nhất quán với Hình thức LCNT / Phương thức đấu thầu và thông tin hợp đồng.
+- **Dependencies & Tests (`requirements.txt`, `tests/test_ai_extract.py`):** Bổ sung tường minh `httpx>=0.27.0`, `pypdf>=5.0.0`, `Pillow>=10.0.0` vào `requirements.txt` và thêm 3 nhóm unit/integration test mới (tổng 36 pytest pass).
+
 ## [5.8.0] - 2026-12-11
 
 ### Added

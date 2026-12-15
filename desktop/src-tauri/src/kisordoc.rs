@@ -96,6 +96,34 @@ pub struct AiTestRequest {
     pub model: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiExtractPreviewApiRequest {
+    pub file_path: String,
+    pub target_filename: String,
+    pub target_sheet: String,
+    pub provider: String,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub extract_mode: String,
+    pub max_file_mb: u32,
+    pub max_pdf_pages: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiAuditPackageApiRequest {
+    pub option: String,
+    pub package_label: String,
+    pub provider: String,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub model: String,
+    pub include_ai: bool,
+}
+
 fn base_url(api_url: &str) -> String {
     api_url.trim().trim_end_matches('/').to_string()
 }
@@ -513,6 +541,70 @@ pub async fn ai_list_models(
         .send()
         .await
         .map_err(|e| AppError::Other(format!("Lỗi gọi /ai/models: {}", e)))?;
+    handle_response(resp).await
+}
+
+pub async fn ai_ocr_status(
+    client: &reqwest::Client,
+    api_url: &str,
+) -> Result<serde_json::Value, AppError> {
+    ensure_loopback_api_url(api_url)?;
+    let url = format!("{}/ai/ocr-status", base_url(api_url));
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi gọi /ai/ocr-status: {}", e)))?;
+    handle_response(resp).await
+}
+
+pub async fn ai_extract_preview(
+    client: &reqwest::Client,
+    api_url: &str,
+    req: &AiExtractPreviewApiRequest,
+    api_key: Option<&str>,
+) -> Result<serde_json::Value, AppError> {
+    ensure_loopback_api_url(api_url)?;
+    let url = format!("{}/ai/extract-to-excel-preview", base_url(api_url));
+    let mut builder = client
+        .post(&url)
+        .timeout(std::time::Duration::from_secs(90))
+        .json(req);
+    if let Some(k) = api_key {
+        let trimmed = k.trim();
+        if !trimmed.is_empty() {
+            builder = builder.header("X-AI-API-Key", trimmed);
+        }
+    }
+    let resp = builder
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi gọi /ai/extract-to-excel-preview: {}", e)))?;
+    handle_response(resp).await
+}
+
+pub async fn ai_audit_package(
+    client: &reqwest::Client,
+    api_url: &str,
+    req: &AiAuditPackageApiRequest,
+    api_key: Option<&str>,
+) -> Result<serde_json::Value, AppError> {
+    ensure_loopback_api_url(api_url)?;
+    let url = format!("{}/ai/audit-package", base_url(api_url));
+    let mut builder = client
+        .post(&url)
+        .timeout(std::time::Duration::from_secs(60))
+        .json(req);
+    if let Some(k) = api_key {
+        let trimmed = k.trim();
+        if !trimmed.is_empty() {
+            builder = builder.header("X-AI-API-Key", trimmed);
+        }
+    }
+    let resp = builder
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi gọi /ai/audit-package: {}", e)))?;
     handle_response(resp).await
 }
 

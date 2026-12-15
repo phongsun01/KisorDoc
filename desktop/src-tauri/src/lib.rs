@@ -75,6 +75,9 @@ pub fn run() {
             ai_clear_api_key,
             ai_test_connection,
             ai_list_models,
+            ai_ocr_status,
+            ai_extract_to_excel_preview,
+            ai_audit_package,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

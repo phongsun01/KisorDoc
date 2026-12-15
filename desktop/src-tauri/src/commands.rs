@@ -1,9 +1,10 @@
 use crate::ai_vault;
 use crate::errors::AppError;
 use crate::kisordoc::{
-    self, AiTestRequest, ExcelCleanApplyRequest, ExcelCleanPreviewRequest, KisorGenerateRequest,
-    KisorJobCreated, KisorOption, KisorPackage, KisorProjectConfig, KisorRepeatMembersResponse,
-    KisorTemplate, MscPushExcelRequest,
+    self, AiAuditPackageApiRequest, AiExtractPreviewApiRequest, AiTestRequest,
+    ExcelCleanApplyRequest, ExcelCleanPreviewRequest, KisorGenerateRequest, KisorJobCreated,
+    KisorOption, KisorPackage, KisorProjectConfig, KisorRepeatMembersResponse, KisorTemplate,
+    MscPushExcelRequest,
 };
 use crate::models::{AiConfigView, AiSaveConfigPayload, AiTestConnectionPayload, AppConfig};
 use crate::state::AppState;
@@ -393,6 +394,77 @@ pub async fn ai_list_models(
         model: String::new(),
     };
     kisordoc::ai_list_models(
+        &state.http_client,
+        &cfg.kisor_api_url,
+        &req,
+        resolved_key.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn ai_ocr_status(state: State<'_, AppState>) -> Result<serde_json::Value, AppError> {
+    let cfg = state.get_config();
+    kisordoc::ai_ocr_status(&state.http_client, &cfg.kisor_api_url).await
+}
+
+#[tauri::command]
+pub async fn ai_extract_to_excel_preview(
+    file_path: String,
+    target_filename: String,
+    target_sheet: String,
+    extract_mode: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, AppError> {
+    let cfg = state.get_config();
+    let provider = cfg.ai_provider.trim().to_lowercase();
+    let resolved_key = ai_vault::get_api_key(&state.vault_path(), &provider)?;
+
+    let req = AiExtractPreviewApiRequest {
+        file_path,
+        target_filename,
+        target_sheet,
+        provider,
+        base_url: cfg.ai_base_url,
+        model: cfg.ai_model,
+        extract_mode: extract_mode.unwrap_or_else(|| "auto".to_string()),
+        max_file_mb: cfg.ai_max_file_mb,
+        max_pdf_pages: cfg.ai_max_pdf_pages,
+    };
+    kisordoc::ai_extract_preview(
+        &state.http_client,
+        &cfg.kisor_api_url,
+        &req,
+        resolved_key.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn ai_audit_package(
+    option: String,
+    package_label: String,
+    include_ai: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, AppError> {
+    let cfg = state.get_config();
+    let provider = cfg.ai_provider.trim().to_lowercase();
+    let use_ai = include_ai.unwrap_or(true);
+    let resolved_key = if use_ai {
+        ai_vault::get_api_key(&state.vault_path(), &provider)?
+    } else {
+        None
+    };
+
+    let req = AiAuditPackageApiRequest {
+        option,
+        package_label,
+        provider,
+        base_url: cfg.ai_base_url,
+        model: cfg.ai_model,
+        include_ai: use_ai,
+    };
+    kisordoc::ai_audit_package(
         &state.http_client,
         &cfg.kisor_api_url,
         &req,
