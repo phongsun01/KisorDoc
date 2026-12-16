@@ -28,6 +28,7 @@ import {
   Bot,
   Plus,
   Wand2,
+  FileSearch,
 } from "lucide-react";
 import {
   api,
@@ -60,9 +61,10 @@ import {
   ExcelCleanApplyResult,
 } from "./api";
 import { ToastContainer, ToastItem } from "./components/Toast";
+import { HsmtTab } from "./components/HsmtTab";
 import "./App.css";
 
-type TabId = "generate" | "jobs" | "cleaner" | "ai_extract" | "tpl_convert" | "msc" | "settings";
+type TabId = "generate" | "jobs" | "cleaner" | "ai_extract" | "tpl_convert" | "msc" | "hsmt" | "settings";
 
 const DEFAULT_API_URL = "http://127.0.0.1:8000";
 
@@ -256,6 +258,7 @@ function App() {
   const [matchValue, setMatchValue] = useState("");
   const [pushingExcel, setPushingExcel] = useState(false);
   const [lastPushResult, setLastPushResult] = useState<MscPushExcelResult | null>(null);
+  const [hsmtHintCode, setHsmtHintCode] = useState("");
 
   // Wave 1: Offline Excel Cleaner & Checkpoints
   const [cleanFile, setCleanFile] = useState("");
@@ -2007,6 +2010,17 @@ function App() {
             {!sidebarCollapsed && <span>Mua sắm công</span>}
           </button>
           <button
+            className={`nav-item ${activeTab === "hsmt" ? "active" : ""}`}
+            onClick={() => {
+              setActiveTab("hsmt");
+              loadAiConfig();
+            }}
+            title="Bóc tách & Rà soát E-HSMT (6 chunk + TSKT + Checklist)"
+          >
+            <FileSearch size={19} />
+            {!sidebarCollapsed && <span>Bóc tách HSMT</span>}
+          </button>
+          <button
             className={`nav-item ${activeTab === "settings" ? "active" : ""}`}
             onClick={() => {
               setActiveTab("settings");
@@ -2051,6 +2065,7 @@ function App() {
               {activeTab === "ai_extract" && "Đọc PDF / Ảnh → Đẩy Vào Excel (AI)"}
               {activeTab === "tpl_convert" && "Trợ Lý Template .docx (AI)"}
               {activeTab === "msc" && "Tra Cứu Mua Sắm Công → Excel"}
+              {activeTab === "hsmt" && "Bóc Tách & Rà Soát E-HSMT (AI + Tất Định)"}
               {activeTab === "settings" && "Cấu Hình Hệ Thống"}
             </h1>
             <p className="subtitle">
@@ -2066,6 +2081,8 @@ function App() {
                 "Chuyển file Word (.docx) mẫu sang Template Jinja2 hoặc chẩn đoán/vá lỗi template có sẵn"}
               {activeTab === "msc" &&
                 "Tra cứu công khai theo số KHLCNT (PL...) hoặc TBMT (IB...) không cần đăng nhập và đẩy vào Excel"}
+              {activeTab === "hsmt" &&
+                "Chia 6 chunk E-HSMT, bóc tách yêu cầu có kiểm chứng quote, gắn cờ bất thường, lập Checklist 3 tầng & xuất TSKT_SO_SANH.xlsx"}
               {activeTab === "settings" &&
                 "Quản lý kết nối KisorDoc API, cấu hình AI (BYOK), thư mục dự án (.env) và bản sao lưu (Checkpoint)"}
             </p>
@@ -4564,9 +4581,37 @@ function App() {
                 <div className="generate-grid">
                   {/* Cột trái: Xem trước & chỉnh sửa trường dữ liệu */}
                   <div className="panel-card">
-                    <h3 style={{ marginBottom: "8px" }}>
-                      2. Dữ Liệu Lấy Được ({mscResult.kind}: {mscResult.code})
-                    </h3>
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        flexWrap: "wrap",
+                        gap: "8px",
+                        marginBottom: "8px",
+                      }}
+                    >
+                      <h3 style={{ margin: 0 }}>
+                        2. Dữ Liệu Lấy Được ({mscResult.kind}: {mscResult.code})
+                      </h3>
+                      <button
+                        type="button"
+                        className="secondary-btn sm-btn"
+                        onClick={() => {
+                          const tbmtField = String(mscEditedFields["Đăng tải TBMT"] ?? "").trim();
+                          const ibMatch =
+                            tbmtField.match(/IB\d{10}/i)?.[0] ||
+                            mscResult.code.match(/IB\d{10}/i)?.[0] ||
+                            mscResult.code;
+                          setHsmtHintCode(ibMatch.toUpperCase());
+                          loadAiConfig();
+                          setActiveTab("hsmt");
+                        }}
+                        title="Chuyển sang tab Bóc tách HSMT với mã gói này"
+                      >
+                        <FileSearch size={13} /> Mở ở Bóc tách HSMT
+                      </button>
+                    </div>
                     <p className="field-hint" style={{ marginBottom: "12px" }}>
                       <b>{mscResult.title}</b>
                       {mscResult.investor ? ` • Chủ đầu tư: ${mscResult.investor}` : ""}
@@ -4786,6 +4831,28 @@ function App() {
                 </div>
               )}
             </div>
+          )}
+
+          {activeTab === "hsmt" && (
+            <HsmtTab
+              savedAiConfig={savedAiConfig}
+              providerPresets={AI_PROVIDER_PRESETS}
+              hintCode={hsmtHintCode}
+              onClearHintCode={() => setHsmtHintCode("")}
+              onGoSettings={() => {
+                loadCheckpoints();
+                loadAiConfig();
+                setActiveTab("settings");
+              }}
+              onAfterExcelWrite={() => {
+                refreshKisorApi(true);
+                loadCheckpoints();
+              }}
+              onUndoCheckpoint={async (cpId) => {
+                await handleUndoCheckpoint(cpId);
+              }}
+              addToast={addToast}
+            />
           )}
 
           {activeTab === "settings" && (

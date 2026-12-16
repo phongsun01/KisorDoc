@@ -1,0 +1,297 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "bid-assistant/hsmt_extract/v0.3",
+  "title": "Kết quả LLM trích từ một cụm khối HSMT",
+  "description": "Chỉ chứa trường LLM điền. Trường trạng thái (trang_thai_quote, trang_thai_bang_chung, ket_qua, needs_review) do code điền sau. v0.3 (02/12/2026): thêm lo, phien_ban_prompt, model; yeu_cau.hinh_thuc_nop; thong_so.block_id.",
+  "type": "object",
+  "required": [
+    "ma_tbmt",
+    "khoi_da_doc",
+    "yeu_cau"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "ma_tbmt": {
+      "type": "string",
+      "minLength": 1
+    },
+    "lo": {
+      "type": "string",
+      "description": "Mã lô khối (batch) do extract-prepare sinh, ví dụ 05_chuong_v_tskt__1"
+    },
+    "phien_ban_prompt": {
+      "type": "string",
+      "description": "Phiên bản hướng dẫn trích, ví dụ trich-yeu-cau/v1"
+    },
+    "model": {
+      "type": "string",
+      "description": "Model chạy bước trích (ghi để chấm golden set)"
+    },
+    "khoi_da_doc": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "block_id của mọi khối trong cụm, để kiểm độ phủ"
+    },
+    "yeu_cau": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/yeu_cau"
+      }
+    },
+    "co_phap_ly": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/co"
+      }
+    },
+    "khong_phai_yeu_cau": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "block_id có từ khóa bắt buộc nhưng LLM cho là không phải yêu cầu (ví dụ chỉ dẫn mẫu); bước kiểm độ phủ vẫn xem lại"
+    }
+  },
+  "$defs": {
+    "yeu_cau": {
+      "type": "object",
+      "required": [
+        "block_id",
+        "quote",
+        "noi_dung",
+        "nhom",
+        "loai"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "block_id": {
+          "type": "string"
+        },
+        "quote": {
+          "type": "string",
+          "minLength": 8
+        },
+        "noi_dung": {
+          "type": "string"
+        },
+        "nhom": {
+          "enum": [
+            "hop_le",
+            "nang_luc_kinh_nghiem",
+            "bao_dam_du_thau",
+            "pham_vi_cung_cap",
+            "tieu_chuan_danh_gia",
+            "yeu_cau_chung",
+            "cau_hinh",
+            "ky_thuat",
+            "dich_vu_bao_hanh",
+            "ho_so_nop",
+            "hop_dong",
+            "khac"
+          ]
+        },
+        "loai": {
+          "enum": [
+            "bat_buoc",
+            "dieu_kien_loai_tru",
+            "ky_thuat_cot_loi",
+            "khong_bat_buoc"
+          ]
+        },
+        "loai_tieu_chi": {
+          "enum": [
+            "co_ban",
+            "khong_co_ban",
+            "khong_ro"
+          ]
+        },
+        "tieu_chi_tong_quat": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "phan_lo": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hang_muc": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tai_lieu_yeu_cau": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "thoi_diem_ap_dung": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "thong_so": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/thong_so"
+          }
+        },
+        "do_tin_cay": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "chunk": {
+          "enum": [
+            "01_e_bdl",
+            "02_nang_luc_kinh_nghiem",
+            "03_pham_vi_va_tieu_chuan",
+            "04_chuong_v_yeu_cau_chung",
+            "05_chuong_v_tskt",
+            "06_e_dkct"
+          ]
+        },
+        "tang_checklist": {
+          "enum": [
+            "A_truoc_dong_thau",
+            "B_doi_chieu_ky_hd",
+            "C_loai_thang"
+          ]
+        },
+        "nhom_phu": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Bộ phận/nhóm phụ, ví dụ Nguồn phát tia, Tấm nhận ảnh"
+        },
+        "hinh_thuc_nop": {
+          "enum": [
+            "webform",
+            "scan",
+            "doi_chieu",
+            "cam_ket",
+            "khong_nop"
+          ],
+          "description": "Cách đáp ứng: điền webform, scan đính kèm, đối chiếu bản gốc, cam kết, hoặc không phải nộp (yêu cầu với hàng hóa)"
+        }
+      }
+    },
+    "thong_so": {
+      "type": "object",
+      "required": [
+        "tham_so",
+        "toan_tu",
+        "gia_tri",
+        "quote"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "tham_so": {
+          "type": "string"
+        },
+        "toan_tu": {
+          "enum": [
+            "=",
+            ">=",
+            "<=",
+            ">",
+            "<",
+            "trong_khoang",
+            "bao_phu",
+            "co",
+            "khong",
+            "thuoc_danh_sach"
+          ]
+        },
+        "gia_tri": {
+          "type": "string",
+          "description": "Nguyên văn; code tách min/max"
+        },
+        "don_vi": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dieu_kien_do": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "null nếu HSMT không ghi; không tự đoán"
+        },
+        "quote": {
+          "type": "string"
+        },
+        "nhom_yc": {
+          "enum": [
+            "yeu_cau_chung",
+            "cau_hinh",
+            "ky_thuat",
+            "dich_vu_bao_hanh"
+          ]
+        },
+        "bo_phan": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "block_id": {
+          "type": "string",
+          "description": "Khối chứa quote của thông số nếu khác khối của yêu cầu"
+        }
+      }
+    },
+    "co": {
+      "type": "object",
+      "required": [
+        "block_id",
+        "loai_co",
+        "quote"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "block_id": {
+          "type": "string"
+        },
+        "loai_co": {
+          "enum": [
+            "nhan_hieu_cu_the",
+            "xuat_xu_cu_the",
+            "tuong_duong_thieu_noi_ham",
+            "giay_phep_ban_hang",
+            "mua_them_thieu_so_luong",
+            "phuong_phap_bi_loai",
+            "vuot_30_chap_nhan_duoc",
+            "khac",
+            "bao_dam_du_thau_mau_thuan",
+            "mau_04_thieu_tt134",
+            "ho_so_ngoai_webform",
+            "phu_tung_bao_gia_an",
+            "chi_phi_an_tron_goi",
+            "lech_cau_truc_tieu_chuan",
+            "tien_do_dich_vu_dinh_tinh"
+          ]
+        },
+        "quote": {
+          "type": "string"
+        },
+        "giai_thich": {
+          "type": "string"
+        },
+        "de_xuat_lam_ro": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

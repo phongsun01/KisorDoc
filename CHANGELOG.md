@@ -1,5 +1,16 @@
 # Changelog
 
+## [5.11.0] - 2026-12-16
+
+### Added
+- **Phân hệ Bóc tách & Rà soát E-HSMT (`bid_core/`, `kisorlib/hsmt_service.py`, `api.py`, `desktop/`):**
+  - **Parser & Chia 6 Chunk chuẩn (`POST /hsmt/parse`, `POST /hsmt/prepare`):** Đọc bộ E-HSMT (PDF webform + `File_IB*.zip` chứa DOCX/XLSX/PDF) bằng `pypdfium2` (Apache-2.0/BSD, không dính AGPL), gán `block_id` ổn định, nhận diện tất định phương pháp đánh giá E-HSDT, tách dòng TSKT thô và chia thành các lô `lo/*.md` kèm ước tính token. Tích hợp fallback `pypdfium2` render PNG → **Windows WinRT OCR Offline** (`kisorlib/ocr_offline.py`) cho các trang PDF scan thiếu lớp chữ.
+  - **Bóc tách theo lô bằng AI BYOK & Tự sửa lỗi (`POST /hsmt/extract-batch`):** Gọi `call_ai()` (`Gemini`, `DeepSeek`, `Groq`, `OpenAI-compatible`, `Ollama`) qua Windows DPAPI Vault, tách JSON bằng `_extract_json_object()`, kiểm chứng JSON Schema + khớp nguyên văn `quote` + độ phủ qua `save_lo()`, tự động gửi nguyên văn khối gốc để AI tự sửa tối đa 1–2 vòng và bảo toàn `best_saved`. Hỗ trợ Dừng/Tiếp tục (`force=False` bỏ qua lô đã có kết quả, tốn `0` token).
+  - **Tổng hợp Cờ, Checklist 3 tầng & Xuất báo cáo (`POST /hsmt/check`, `GET /hsmt/result`):** Gắn cờ bất thường 3 mức (`Chặn` / `Cần xem` / `Tham khảo`) kèm đề xuất câu hỏi làm rõ gửi CĐT, lập Checklist nộp thầu 3 tầng (`C` lỗi loại thẳng gồm Mục 1 Chương III webform, `A` trước đóng thầu, `B` đối chiếu & ký HĐ), xuất `ket_qua.json`, `TSKT_SO_SANH.xlsx` và `TOM_TAT.html`.
+  - **Liên thông sang Excel KisorDoc (`POST /hsmt/excel-preview` + Checkpoint Hoàn tác 1 click):** Tự động trích Mã TBMT, Tên gói, Chủ đầu tư, Địa chỉ CĐT, QĐ phê duyệt HSMT, Nguồn vốn, Hình thức/Phương thức LCNT, Hình thức HĐ, Thời gian thực hiện HĐ, Phần/Danh mục hàng hóa sang đúng các cột của sheet đích trong `DATA_FOLDER` (chuẩn hóa số/ngày/đọc số thành chữ qua `_postprocess_fields` và ghi an toàn qua `write_msc_to_excel`).
+  - **Giao diện Desktop (`desktop/src/components/HsmtTab.tsx`, `App.tsx`):** Thêm menu **Bóc tách HSMT** với 4 khu vực trực quan và nút chuyển tiếp **"Mở ở Bóc tách HSMT"** từ tab **Mua sắm công**.
+- **Dependencies & Tests (`requirements.txt`, `tests/test_hsmt_service.py`):** Bổ sung `pypdfium2>=4.30`, `jsonschema>=4.22` và 12 nhóm integration/unit test mới (tổng **327 pytest pass** + kiểm chứng thực tế trên 3 gói E-HSMT thật `IB2600617857`, `IB2600622133`, `IB2600622367`).
+
 ## [5.10.0] - 2026-12-16
 
 ### Added

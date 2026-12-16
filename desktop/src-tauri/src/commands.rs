@@ -5,6 +5,7 @@ use crate::kisordoc::{
     AiTemplateConvertPreviewApiRequest, AiTemplateConvertSaveApiRequest,
     AiTemplateDiagnoseApiRequest, AiTemplatePatchItem, AiTestRequest, DocxNd30ApplyApiRequest,
     DocxSpellcheckApiRequest, ExcelCleanApplyRequest, ExcelCleanPreviewRequest,
+    HsmtExtractBatchApiRequest, HsmtParseApiRequest, HsmtPrepareApiRequest,
     KisorGenerateRequest, KisorJobCreated, KisorOption, KisorPackage, KisorProjectConfig,
     KisorRepeatMembersResponse, KisorTemplate, MscPushExcelRequest,
 };
@@ -644,4 +645,100 @@ pub async fn docx_spellcheck_exception(
 ) -> Result<serde_json::Value, AppError> {
     let cfg = state.get_config();
     kisordoc::docx_spellcheck_exception(&state.http_client, &cfg.kisor_api_url, &term).await
+}
+
+#[tauri::command]
+pub async fn hsmt_parse(
+    pkg_dir: String,
+    lots: Option<Vec<String>>,
+    ocr_fallback: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, AppError> {
+    let cfg = state.get_config();
+    let req = HsmtParseApiRequest {
+        pkg_dir,
+        lots,
+        ocr_fallback: ocr_fallback.unwrap_or(true),
+    };
+    kisordoc::hsmt_parse(&state.http_client, &cfg.kisor_api_url, &req).await
+}
+
+#[tauri::command]
+pub async fn hsmt_prepare(
+    pkg_dir: String,
+    ngan_sach: Option<u32>,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, AppError> {
+    let cfg = state.get_config();
+    let req = HsmtPrepareApiRequest {
+        pkg_dir,
+        ngan_sach: ngan_sach.unwrap_or(30_000),
+    };
+    kisordoc::hsmt_prepare(&state.http_client, &cfg.kisor_api_url, &req).await
+}
+
+#[tauri::command]
+pub async fn hsmt_extract_batch(
+    pkg_dir: String,
+    lo: String,
+    max_retries: Option<u32>,
+    force: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, AppError> {
+    let cfg = state.get_config();
+    let provider = cfg.ai_provider.trim().to_lowercase();
+    let resolved_key = ai_vault::get_api_key(&state.vault_path(), &provider)?;
+
+    let req = HsmtExtractBatchApiRequest {
+        pkg_dir,
+        lo,
+        provider,
+        base_url: cfg.ai_base_url,
+        model: cfg.ai_model,
+        max_retries: max_retries.unwrap_or(2),
+        force: force.unwrap_or(false),
+    };
+    kisordoc::hsmt_extract_batch(
+        &state.http_client,
+        &cfg.kisor_api_url,
+        &req,
+        resolved_key.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn hsmt_check(
+    pkg_dir: String,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, AppError> {
+    let cfg = state.get_config();
+    kisordoc::hsmt_check(&state.http_client, &cfg.kisor_api_url, &pkg_dir).await
+}
+
+#[tauri::command]
+pub async fn hsmt_get_result(
+    pkg_dir: String,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, AppError> {
+    let cfg = state.get_config();
+    kisordoc::hsmt_get_result(&state.http_client, &cfg.kisor_api_url, &pkg_dir).await
+}
+
+#[tauri::command]
+pub async fn hsmt_excel_preview(
+    pkg_dir: String,
+    target_filename: String,
+    target_sheet: String,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, AppError> {
+    let cfg = state.get_config();
+    kisordoc::hsmt_excel_preview(
+        &state.http_client,
+        &cfg.kisor_api_url,
+        &pkg_dir,
+        &target_filename,
+        &target_sheet,
+    )
+    .await
 }

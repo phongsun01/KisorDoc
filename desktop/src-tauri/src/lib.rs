@@ -86,6 +86,12 @@ pub fn run() {
             docx_nd30_apply,
             docx_spellcheck,
             docx_spellcheck_exception,
+            hsmt_parse,
+            hsmt_prepare,
+            hsmt_extract_batch,
+            hsmt_check,
+            hsmt_get_result,
+            hsmt_excel_preview,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

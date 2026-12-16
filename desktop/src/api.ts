@@ -233,6 +233,212 @@ export interface DocxSpellcheckResponse {
   usage: AiUsageInfo | null;
 }
 
+export interface HsmtDocumentSummary {
+  ma: string;
+  ten_file: string;
+  duong_dan: string;
+  sha256: string;
+  dinh_dang: string;
+  vai_tro: string;
+  trang_thai: string;
+  ghi_chu: string;
+  so_trang: number | null;
+  trang_khong_chu: number[];
+  so_khoi: number;
+}
+
+export interface HsmtPackageSummary {
+  parser_version: string;
+  goi: string;
+  meta: Record<string, string>;
+  ban_do_trang: Record<string, { tu: number; den: number }>;
+  phan_lo: { code: string; name: string; bid_security_vnd?: string }[];
+  loc_phan_lo: string[];
+  tai_lieu: HsmtDocumentSummary[];
+  chunk: Record<string, number>;
+  so_dong_tskt: number;
+  canh_bao: string[];
+}
+
+export interface HsmtParseResponse {
+  pkg_dir: string;
+  parsed_dir: string;
+  summary: HsmtPackageSummary;
+  report: string;
+  ocr_fallback: boolean;
+  ocr_status: WinRtOcrStatus | null;
+  ocr_applied: {
+    file: string;
+    pages_attempted: number[];
+    pages_rescued: number[];
+    language_used: string;
+    has_vietnamese: boolean;
+  }[];
+  written_files: string[];
+}
+
+export interface HsmtBatchItem {
+  id: string;
+  chunk: string;
+  chunk_title: string;
+  file: string;
+  so_ky_tu: number;
+  so_khoi: number;
+  da_co_ket_qua: boolean;
+  uoc_tinh_prompt_tokens: number;
+  uoc_tinh_completion_tokens: number;
+}
+
+export interface HsmtPrepareResponse {
+  ma_tbmt: string;
+  phien_ban_prompt: string;
+  huong_dan: string;
+  thu_muc: string;
+  phuong_phap_danh_gia: string;
+  pham_vi_mvp: string;
+  so_mat_hang_chuong_v_pdf: number;
+  ngan_sach: number;
+  lo: HsmtBatchItem[];
+  uoc_tinh_token: {
+    tong_so_lo: number;
+    so_lo_da_co_ket_qua: number;
+    so_lo_chua_chay: number;
+    ky_tu_chua_chay: number;
+    system_tokens_moi_lo: number;
+    prompt_tokens_uoc_tinh: number;
+    completion_tokens_uoc_tinh: number;
+    total_tokens_uoc_tinh: number;
+  };
+}
+
+export interface HsmtExtractBatchResponse {
+  ok: boolean;
+  ma_tbmt: string;
+  lo: string;
+  chunk: string;
+  chunk_title: string;
+  skipped_cached: boolean;
+  attempts: number;
+  save_result: {
+    ok: boolean;
+    file: string;
+    so_yeu_cau: number;
+    so_quote_khong_khop: number;
+    so_khoi_chua_xac_nhan_doc: number;
+  };
+  warnings: string[];
+  attempts_log: {
+    attempt: number;
+    status: string;
+    prompt_tokens: number;
+    completion_tokens: number;
+    estimated_cost_usd: number;
+    latency_ms: number;
+    issues: string[];
+  }[];
+  usage: AiUsageInfo;
+}
+
+export interface HsmtFlagItem {
+  loai_co: string;
+  loai_co_ten: string;
+  muc: "chan" | "can_xem" | "tham_khao" | string;
+  block_id: string;
+  cac_khoi?: string[];
+  quote: string;
+  giai_thich: string;
+  de_xuat_lam_ro: string;
+  nguon: string;
+  chunk: string | null;
+  can_cu_da_kiem: boolean;
+}
+
+export interface HsmtRequirementItem {
+  id: string;
+  block_id: string;
+  quote: string;
+  noi_dung: string;
+  nhom: string;
+  loai: string;
+  nguon?: string;
+  needs_review: boolean;
+  ly_do_xem_lai: string[];
+}
+
+export interface HsmtChecklistItem {
+  tang: "A_truoc_dong_thau" | "B_doi_chieu_ky_hd" | "C_loai_thang" | string;
+  noi_dung: string;
+  block_id: string;
+  quote: string;
+  nguon?: string;
+  hinh_thuc_nop?: string;
+  tai_lieu_yeu_cau?: string;
+}
+
+export interface HsmtResultResponse {
+  ok: boolean;
+  exists: boolean;
+  pkg_dir: string;
+  has_parsed?: boolean;
+  has_prepared?: boolean;
+  parsed_summary?: HsmtPackageSummary | null;
+  ma_tbmt?: string;
+  meta?: Record<string, string>;
+  phan_lo?: { code: string; name: string; bid_security_vnd?: string }[];
+  phuong_phap_danh_gia?: {
+    mo_ta: string;
+    pham_vi_mvp: string;
+    needs_review: boolean;
+    ly_do_xem_lai?: string[];
+  };
+  thong_ke?: {
+    so_lo: number;
+    lo_chua_co_ket_qua: string[];
+    so_yeu_cau: number;
+    so_thong_so: number;
+    so_quote: number;
+    so_quote_khop: number;
+    ty_le_quote_khop: number | null;
+    so_needs_review: number;
+    so_can_xem: number;
+    pham_vi_mvp?: string;
+    so_co?: { chan: number; can_xem: number; tham_khao: number };
+    checklist?: Record<string, number>;
+    co_chua_kiem_can_cu?: number;
+  };
+  co?: HsmtFlagItem[];
+  needs_review_items?: HsmtRequirementItem[];
+  hang_doi_duyet?: {
+    block_id: string;
+    uu_tien: string;
+    nguon: string;
+    van_ban: string;
+    ly_do: string;
+  }[];
+  checklist?: HsmtChecklistItem[];
+  files?: {
+    extract_dir: string;
+    ket_qua_json: string;
+    tskt_xlsx: string;
+    tom_tat_html: string;
+    extra_files: string[];
+  };
+}
+
+export interface HsmtExcelPreviewResponse {
+  ok: boolean;
+  pkg_dir: string;
+  ma_tbmt: string;
+  target_file: string;
+  target_sheet: string;
+  sheet_columns: string[];
+  fields: Record<string, string | number>;
+  confidence: Record<string, "high" | "medium" | "low" | string>;
+  suggested_match_column: string;
+  suggested_match_value: string;
+  notes: string[];
+}
+
 export interface KisorProjectConfig {
   project_path: string;
   data_folder: string;
@@ -677,4 +883,46 @@ export const api = {
       "docx_spellcheck_exception",
       { term }
     ),
+
+  hsmtParse: (payload: {
+    pkgDir: string;
+    lots?: string[] | null;
+    ocrFallback?: boolean;
+  }) =>
+    invoke<HsmtParseResponse>("hsmt_parse", {
+      pkgDir: payload.pkgDir,
+      lots: payload.lots ?? null,
+      ocrFallback: payload.ocrFallback ?? true,
+    }),
+  hsmtPrepare: (payload: { pkgDir: string; nganSach?: number }) =>
+    invoke<HsmtPrepareResponse>("hsmt_prepare", {
+      pkgDir: payload.pkgDir,
+      nganSach: payload.nganSach ?? 30000,
+    }),
+  hsmtExtractBatch: (payload: {
+    pkgDir: string;
+    lo: string;
+    maxRetries?: number;
+    force?: boolean;
+  }) =>
+    invoke<HsmtExtractBatchResponse>("hsmt_extract_batch", {
+      pkgDir: payload.pkgDir,
+      lo: payload.lo,
+      maxRetries: payload.maxRetries ?? 2,
+      force: payload.force ?? false,
+    }),
+  hsmtCheck: (pkgDir: string) =>
+    invoke<HsmtResultResponse>("hsmt_check", { pkgDir }),
+  hsmtGetResult: (pkgDir: string) =>
+    invoke<HsmtResultResponse>("hsmt_get_result", { pkgDir }),
+  hsmtExcelPreview: (payload: {
+    pkgDir: string;
+    targetFilename: string;
+    targetSheet: string;
+  }) =>
+    invoke<HsmtExcelPreviewResponse>("hsmt_excel_preview", {
+      pkgDir: payload.pkgDir,
+      targetFilename: payload.targetFilename,
+      targetSheet: payload.targetSheet,
+    }),
 };

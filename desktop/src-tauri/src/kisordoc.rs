@@ -210,6 +210,33 @@ pub struct DocxSpellcheckApiRequest {
     pub max_file_mb: u32,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HsmtParseApiRequest {
+    pub pkg_dir: String,
+    #[serde(default)]
+    pub lots: Option<Vec<String>>,
+    pub ocr_fallback: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HsmtPrepareApiRequest {
+    pub pkg_dir: String,
+    pub ngan_sach: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HsmtExtractBatchApiRequest {
+    pub pkg_dir: String,
+    pub lo: String,
+    pub provider: String,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub model: String,
+    pub max_retries: u32,
+    pub force: bool,
+}
+
 fn base_url(api_url: &str) -> String {
     api_url.trim().trim_end_matches('/').to_string()
 }
@@ -882,4 +909,123 @@ pub async fn download_job_zip(
     }
     std::fs::write(dest_path, &bytes)?;
     Ok(dest_path.to_string_lossy().to_string())
+}
+
+pub async fn hsmt_parse(
+    client: &reqwest::Client,
+    api_url: &str,
+    req: &HsmtParseApiRequest,
+) -> Result<serde_json::Value, AppError> {
+    ensure_loopback_api_url(api_url)?;
+    let url = format!("{}/hsmt/parse", base_url(api_url));
+    let resp = client
+        .post(&url)
+        .timeout(std::time::Duration::from_secs(180))
+        .json(req)
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi gọi /hsmt/parse: {}", e)))?;
+    handle_response(resp).await
+}
+
+pub async fn hsmt_prepare(
+    client: &reqwest::Client,
+    api_url: &str,
+    req: &HsmtPrepareApiRequest,
+) -> Result<serde_json::Value, AppError> {
+    ensure_loopback_api_url(api_url)?;
+    let url = format!("{}/hsmt/prepare", base_url(api_url));
+    let resp = client
+        .post(&url)
+        .timeout(std::time::Duration::from_secs(60))
+        .json(req)
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi gọi /hsmt/prepare: {}", e)))?;
+    handle_response(resp).await
+}
+
+pub async fn hsmt_extract_batch(
+    client: &reqwest::Client,
+    api_url: &str,
+    req: &HsmtExtractBatchApiRequest,
+    api_key: Option<&str>,
+) -> Result<serde_json::Value, AppError> {
+    ensure_loopback_api_url(api_url)?;
+    let url = format!("{}/hsmt/extract-batch", base_url(api_url));
+    let mut builder = client
+        .post(&url)
+        .timeout(std::time::Duration::from_secs(420))
+        .json(req);
+    if let Some(k) = api_key {
+        let trimmed = k.trim();
+        if !trimmed.is_empty() {
+            builder = builder.header("X-AI-API-Key", trimmed);
+        }
+    }
+    let resp = builder
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi gọi /hsmt/extract-batch: {}", e)))?;
+    handle_response(resp).await
+}
+
+pub async fn hsmt_check(
+    client: &reqwest::Client,
+    api_url: &str,
+    pkg_dir: &str,
+) -> Result<serde_json::Value, AppError> {
+    ensure_loopback_api_url(api_url)?;
+    let url = format!("{}/hsmt/check", base_url(api_url));
+    let resp = client
+        .post(&url)
+        .timeout(std::time::Duration::from_secs(120))
+        .json(&serde_json::json!({ "pkg_dir": pkg_dir }))
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi gọi /hsmt/check: {}", e)))?;
+    handle_response(resp).await
+}
+
+pub async fn hsmt_get_result(
+    client: &reqwest::Client,
+    api_url: &str,
+    pkg_dir: &str,
+) -> Result<serde_json::Value, AppError> {
+    ensure_loopback_api_url(api_url)?;
+    let url = url::Url::parse_with_params(
+        &format!("{}/hsmt/result", base_url(api_url)),
+        &[("pkg_dir", pkg_dir)],
+    )
+    .map_err(|e| AppError::Other(format!("URL không hợp lệ: {}", e)))?;
+    let resp = client
+        .get(url)
+        .timeout(std::time::Duration::from_secs(30))
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi gọi /hsmt/result: {}", e)))?;
+    handle_response(resp).await
+}
+
+pub async fn hsmt_excel_preview(
+    client: &reqwest::Client,
+    api_url: &str,
+    pkg_dir: &str,
+    target_filename: &str,
+    target_sheet: &str,
+) -> Result<serde_json::Value, AppError> {
+    ensure_loopback_api_url(api_url)?;
+    let url = format!("{}/hsmt/excel-preview", base_url(api_url));
+    let resp = client
+        .post(&url)
+        .timeout(std::time::Duration::from_secs(30))
+        .json(&serde_json::json!({
+            "pkg_dir": pkg_dir,
+            "target_filename": target_filename,
+            "target_sheet": target_sheet,
+        }))
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi gọi /hsmt/excel-preview: {}", e)))?;
+    handle_response(resp).await
 }

@@ -1476,6 +1476,166 @@ def api_docx_spellcheck_exception(body: DocxSpellExceptionRequest, request: Requ
 
 
 # ──────────────────────────────────────────────────────────────────────────────
+# Bóc tách E-HSMT (Giai đoạn 1: Parse & Prepare Offline)
+# ──────────────────────────────────────────────────────────────────────────────
+
+class HsmtParseRequest(BaseModel):
+    pkg_dir: str
+    lots: Optional[List[str]] = None
+    ocr_fallback: bool = True
+    out_dir: Optional[str] = None
+
+
+class HsmtPrepareRequest(BaseModel):
+    pkg_dir: str
+    ngan_sach: int = 30_000
+
+
+class HsmtExtractBatchRequest(BaseModel):
+    pkg_dir: str
+    lo: str
+    provider: str = "gemini"
+    base_url: str = ""
+    model: str = ""
+    max_retries: int = 2
+    force: bool = False
+    max_tokens: Optional[int] = None
+    timeout_sec: float = 180.0
+
+
+class HsmtCheckRequest(BaseModel):
+    pkg_dir: str
+
+
+class HsmtExcelPreviewRequest(BaseModel):
+    pkg_dir: str
+    target_filename: str
+    target_sheet: str
+
+
+@app.post("/hsmt/parse", tags=["hsmt"])
+def api_hsmt_parse(body: HsmtParseRequest, request: Request):
+    """Đọc thư mục gói E-HSMT (PDF webform + File_IB*.zip), chia 6 chunk và tách TSKT thô (Offline)."""
+    _require_loopback(request)
+    try:
+        from kisorlib.hsmt_service import parse_hsmt_package
+
+        return parse_hsmt_package(
+            pkg_dir=body.pkg_dir,
+            lots=body.lots,
+            ocr_fallback=body.ocr_fallback,
+            out_dir=body.out_dir,
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Lỗi phân tích gói E-HSMT: {exc}")
+
+
+@app.post("/hsmt/prepare", tags=["hsmt"])
+def api_hsmt_prepare(body: HsmtPrepareRequest, request: Request):
+    """Chia 6 chunk của gói E-HSMT đã parse thành các lô .md và ước tính token cho bước AI."""
+    _require_loopback(request)
+    try:
+        from kisorlib.hsmt_service import prepare_hsmt_batches
+
+        return prepare_hsmt_batches(
+            pkg_dir=body.pkg_dir,
+            ngan_sach=body.ngan_sach,
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Lỗi chia lô E-HSMT: {exc}")
+
+
+@app.post("/hsmt/extract-batch", tags=["hsmt"])
+def api_hsmt_extract_batch(
+    body: HsmtExtractBatchRequest,
+    request: Request,
+    x_ai_api_key: Optional[str] = Header(default=None, alias="X-AI-API-Key"),
+):
+    """Trích xuất yêu cầu cho 1 lô E-HSMT bằng AI BYOK kèm vòng tự sửa lỗi schema/quote (chỉ loopback)."""
+    _require_loopback(request)
+    try:
+        from kisorlib.hsmt_service import extract_hsmt_batch
+
+        return extract_hsmt_batch(
+            pkg_dir=body.pkg_dir,
+            lo_id=body.lo,
+            provider=body.provider,
+            api_key=x_ai_api_key or "",
+            base_url=body.base_url,
+            model=body.model,
+            max_retries=body.max_retries,
+            force=body.force,
+            max_tokens=body.max_tokens,
+            timeout_sec=body.timeout_sec,
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        from kisorlib.ai_client import AiClientError
+
+        if isinstance(exc, AiClientError):
+            raise HTTPException(status_code=exc.status_code, detail=str(exc))
+        raise HTTPException(status_code=502, detail=f"Lỗi trích xuất lô E-HSMT bằng AI: {exc}")
+
+
+@app.post("/hsmt/check", tags=["hsmt"])
+def api_hsmt_check(body: HsmtCheckRequest, request: Request):
+    """Tổng hợp kết quả các lô, gắn cờ bất thường, lập Checklist 3 tầng và xuất TSKT_SO_SANH.xlsx / TOM_TAT.html."""
+    _require_loopback(request)
+    try:
+        from kisorlib.hsmt_service import check_and_export_hsmt
+
+        return check_and_export_hsmt(pkg_dir=body.pkg_dir)
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=f"File Excel đầu ra đang mở trong Microsoft Excel, vui lòng đóng lại trước khi xuất: {exc}",
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Lỗi tổng hợp kết quả E-HSMT: {exc}")
+
+
+@app.get("/hsmt/result", tags=["hsmt"])
+def api_hsmt_result(request: Request, pkg_dir: str = Query(..., description="Đường dẫn thư mục gói E-HSMT")):
+    """Đọc lại kết quả ket_qua.json và trạng thái parse/prepare đã lưu trên đĩa của gói E-HSMT."""
+    _require_loopback(request)
+    try:
+        from kisorlib.hsmt_service import get_hsmt_result
+
+        return get_hsmt_result(pkg_dir=pkg_dir)
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Lỗi đọc kết quả E-HSMT: {exc}")
+
+
+@app.post("/hsmt/excel-preview", tags=["hsmt"])
+def api_hsmt_excel_preview(body: HsmtExcelPreviewRequest, request: Request):
+    """Map thông tin gói E-HSMT đã bóc sang các cột thực tế của sheet Excel trong DATA_FOLDER (chỉ loopback)."""
+    _require_loopback(request)
+    try:
+        from kisorlib.hsmt_service import preview_hsmt_to_excel_fields
+
+        cfg = load_config()
+        return preview_hsmt_to_excel_fields(
+            cfg=cfg,
+            pkg_dir=body.pkg_dir,
+            target_filename=body.target_filename,
+            target_sheet=body.target_sheet,
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Lỗi tạo bản xem trước đẩy Excel từ E-HSMT: {exc}")
+
+
+# ──────────────────────────────────────────────────────────────────────────────
 # Entry point (chạy độc lập, không qua runner.py)
 # ──────────────────────────────────────────────────────────────────────────────
 
