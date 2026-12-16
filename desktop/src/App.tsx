@@ -20,7 +20,6 @@ import {
   CheckCircle,
   XCircle,
   Wifi,
-  Wrench,
   RotateCcw,
   ShieldAlert,
   Sparkles as CleanIcon,
@@ -28,6 +27,7 @@ import {
   FileUp,
   Bot,
   Plus,
+  Wand2,
 } from "lucide-react";
 import {
   api,
@@ -36,6 +36,13 @@ import {
   AiTestConnectionResult,
   AiExtractPreviewResponse,
   AiAuditPackageResponse,
+  AiTemplateDiagnoseResponse,
+  AiTemplateApplyPatchResponse,
+  AiTemplateConvertPreviewResponse,
+  AiTemplateConvertSaveResponse,
+  DocxNd30PreviewResponse,
+  DocxNd30ApplyResponse,
+  DocxSpellcheckResponse,
   WinRtOcrStatus,
   KisorProjectConfig,
   KisorOption,
@@ -55,7 +62,7 @@ import {
 import { ToastContainer, ToastItem } from "./components/Toast";
 import "./App.css";
 
-type TabId = "generate" | "jobs" | "tools" | "settings";
+type TabId = "generate" | "jobs" | "cleaner" | "ai_extract" | "tpl_convert" | "msc" | "settings";
 
 const DEFAULT_API_URL = "http://127.0.0.1:8000";
 
@@ -250,8 +257,7 @@ function App() {
   const [pushingExcel, setPushingExcel] = useState(false);
   const [lastPushResult, setLastPushResult] = useState<MscPushExcelResult | null>(null);
 
-  // Wave 1: Tools mode, Offline Excel Cleaner & Checkpoints
-  const [toolMode, setToolMode] = useState<"msc" | "cleaner" | "ai_extract">("cleaner");
+  // Wave 1: Offline Excel Cleaner & Checkpoints
   const [cleanFile, setCleanFile] = useState("");
   const [cleanSheet, setCleanSheet] = useState("");
   const [cleanKeyCol, setCleanKeyCol] = useState("");
@@ -298,6 +304,41 @@ function App() {
 
   const [auditingPackage, setAuditingPackage] = useState(false);
   const [auditReport, setAuditReport] = useState<AiAuditPackageResponse | null>(null);
+
+  // Wave 3.1: AI Template Diagnose/Patch Modal & Convert .docx -> Template
+  const [tplDiagModalOpen, setTplDiagModalOpen] = useState(false);
+  const [tplDiagLoading, setTplDiagLoading] = useState(false);
+  const [tplDiagTargetLabel, setTplDiagTargetLabel] = useState("");
+  const [tplDiagOption, setTplDiagOption] = useState("");
+  const [tplDiagResult, setTplDiagResult] = useState<AiTemplateDiagnoseResponse | null>(null);
+  const [tplSelectedPatchIds, setTplSelectedPatchIds] = useState<Set<string>>(new Set());
+  const [tplEditedNewTexts, setTplEditedNewTexts] = useState<Record<string, string>>({});
+  const [tplApplyingPatch, setTplApplyingPatch] = useState(false);
+  const [tplPatchResult, setTplPatchResult] = useState<AiTemplateApplyPatchResponse | null>(null);
+
+  const [convSourcePath, setConvSourcePath] = useState("");
+  const [convOption, setConvOption] = useState("");
+  const [convLoading, setConvLoading] = useState(false);
+  const [convPreview, setConvPreview] = useState<AiTemplateConvertPreviewResponse | null>(null);
+  const [convSelectedIds, setConvSelectedIds] = useState<Set<string>>(new Set());
+  const [convEditedPlaceholders, setConvEditedPlaceholders] = useState<Record<string, string>>({});
+  const [convOutputPath, setConvOutputPath] = useState("");
+  const [convOverwrite, setConvOverwrite] = useState(false);
+  const [convSaving, setConvSaving] = useState(false);
+  const [convSaveResult, setConvSaveResult] = useState<AiTemplateConvertSaveResponse | null>(null);
+
+  // Wave 3.2: Chuẩn hóa NĐ 30/2020 & Soát chính tả 2 lớp .docx
+  const [postDocxPath, setPostDocxPath] = useState("");
+  const [nd30Loading, setNd30Loading] = useState(false);
+  const [nd30Preview, setNd30Preview] = useState<DocxNd30PreviewResponse | null>(null);
+  const [nd30FixMargins, setNd30FixMargins] = useState(true);
+  const [nd30FixFont, setNd30FixFont] = useState(true);
+  const [nd30CleanWs, setNd30CleanWs] = useState(true);
+  const [nd30Applying, setNd30Applying] = useState(false);
+  const [nd30ApplyResult, setNd30ApplyResult] = useState<DocxNd30ApplyResponse | null>(null);
+  const [spellLoading, setSpellLoading] = useState(false);
+  const [spellIncludeAi, setSpellIncludeAi] = useState(false);
+  const [spellResult, setSpellResult] = useState<DocxSpellcheckResponse | null>(null);
 
   const apiUrlError = validateApiUrl(config.kisor_api_url);
 
@@ -537,6 +578,256 @@ function App() {
       addToast("error", `Lỗi ghi Excel: ${e}`);
     } finally {
       setExtractPushing(false);
+    }
+  };
+
+  // ── Wave 3.1 Handlers: Diagnose/Patch Template & Convert .docx -> Template ──
+
+  const handleOpenDiagnoseTemplate = async (params: {
+    option?: string;
+    templateName?: string;
+    templatePath?: string;
+    errorMessage?: string;
+    missingVars?: string[];
+  }) => {
+    const activeProv = savedAiConfig.ai_provider || "gemini";
+    const provInfo = AI_PROVIDER_PRESETS[activeProv];
+    if (provInfo?.requiresKey && !savedAiConfig.saved_providers.includes(activeProv)) {
+      addToast(
+        "warn",
+        `Chưa lưu API Key cho ${provInfo.label}. Vui lòng nhập và bấm 'Lưu Cấu Hình AI' trong tab Cài đặt trước!`
+      );
+      return;
+    }
+
+    const label =
+      params.templateName ||
+      (params.templatePath ? params.templatePath.split(/[\\/]/).pop() : "") ||
+      "Template";
+
+    if (activeProv !== "ollama") {
+      const confirmed = await ask(
+        `Gửi cấu trúc thẻ Jinja2 của template '${label}' tới ${provInfo?.label || activeProv} (${savedAiConfig.ai_model}) để chẩn đoán lỗi?\n\n🔒 Chế độ Schema-only: Hệ thống CHỈ gửi các đoạn văn chứa thẻ {{...}}/{%...%} và danh sách tên biến Config, KHÔNG gửi dữ liệu thật của gói thầu.`,
+        { title: "Xác nhận chẩn đoán Template bằng AI", kind: "info" }
+      );
+      if (!confirmed) return;
+    }
+
+    setTplDiagModalOpen(true);
+    setTplDiagLoading(true);
+    setTplDiagTargetLabel(label);
+    setTplDiagOption(params.option || selectedOption || "");
+    setTplDiagResult(null);
+    setTplPatchResult(null);
+    try {
+      const res = await api.aiTemplateDiagnose({
+        option: params.option || selectedOption || "",
+        templateName: params.templateName || "",
+        templatePath: params.templatePath || "",
+        errorMessage: params.errorMessage || "",
+        missingVars: params.missingVars || [],
+      });
+      setTplDiagResult(res);
+      setTplSelectedPatchIds(new Set(res.patches.map((p) => p.patch_id)));
+      const edits: Record<string, string> = {};
+      res.patches.forEach((p) => {
+        edits[p.patch_id] = p.new_text;
+      });
+      setTplEditedNewTexts(edits);
+    } catch (e: any) {
+      addToast("error", `Lỗi chẩn đoán template: ${e}`);
+      setTplDiagModalOpen(false);
+    } finally {
+      setTplDiagLoading(false);
+    }
+  };
+
+  const handleApplyTemplatePatches = async () => {
+    if (!tplDiagResult) return;
+    const chosen = tplDiagResult.patches
+      .filter((p) => tplSelectedPatchIds.has(p.patch_id))
+      .map((p) => ({
+        old_text: p.old_text,
+        new_text: tplEditedNewTexts[p.patch_id] ?? p.new_text,
+      }));
+    if (chosen.length === 0) {
+      addToast("warn", "Vui lòng tick chọn ít nhất 1 bản vá để áp dụng!");
+      return;
+    }
+
+    if (savedAiConfig.ai_confirm_before_write) {
+      const ok = await ask(
+        `Áp dụng ${chosen.length} bản vá vào template '${tplDiagResult.template_file}'?\n\nHệ thống sẽ tự động chụp bản sao lưu (Checkpoint) và kiểm tra biên dịch thử docxtpl trước khi ghi đè.`,
+        { title: "Xác nhận vá lỗi Template .docx", kind: "info" }
+      );
+      if (!ok) return;
+    }
+
+    setTplApplyingPatch(true);
+    try {
+      const res = await api.aiTemplateApplyPatch({
+        option: tplDiagOption,
+        templatePath: tplDiagResult.template_path,
+        patches: chosen,
+        expectedSha256: tplDiagResult.file_sha256,
+        requireValidSyntax: true,
+      });
+      setTplPatchResult(res);
+      setTplDiagResult((prev) =>
+        prev
+          ? {
+              ...prev,
+              file_sha256: res.new_sha256,
+              current_syntax_ok: res.dry_run_syntax_ok,
+              current_syntax_error: res.dry_run_error,
+            }
+          : prev
+      );
+      addToast(
+        "success",
+        `Đã vá ${res.total_replacements} vị trí trong '${res.template_file}' (Cú pháp Jinja2 hợp lệ)!`
+      );
+      await loadCheckpoints();
+    } catch (e: any) {
+      addToast("error", `Lỗi áp dụng bản vá template: ${e}`);
+    } finally {
+      setTplApplyingPatch(false);
+    }
+  };
+
+  const handlePickDocxForDiagnose = async () => {
+    try {
+      const picked = await openDialog({
+        multiple: false,
+        directory: false,
+        title: "Chọn file Template .docx cần AI chẩn đoán & sửa lỗi",
+        filters: [{ name: "Word Template (.docx)", extensions: ["docx"] }],
+      });
+      if (typeof picked === "string" && picked.trim()) {
+        await handleOpenDiagnoseTemplate({
+          option: convOption || selectedOption || "",
+          templatePath: picked.trim(),
+        });
+      }
+    } catch (e: any) {
+      addToast("error", `Không thể chọn file template: ${e}`);
+    }
+  };
+
+  const handlePickConvertSourceDocx = async () => {
+    try {
+      const picked = await openDialog({
+        multiple: false,
+        directory: false,
+        title: "Chọn file Word (.docx) mẫu có sẵn dữ liệu cứng",
+        filters: [{ name: "Word Document (.docx)", extensions: ["docx"] }],
+      });
+      if (typeof picked === "string" && picked.trim()) {
+        setConvSourcePath(picked.trim());
+        setConvPreview(null);
+        setConvSaveResult(null);
+      }
+    } catch (e: any) {
+      addToast("error", `Không thể chọn file Word: ${e}`);
+    }
+  };
+
+  const handleRunConvertPreview = async () => {
+    if (!convSourcePath.trim()) {
+      addToast("warn", "Vui lòng chọn file .docx mẫu cần chuyển thành Template!");
+      return;
+    }
+    const activeProv = savedAiConfig.ai_provider || "gemini";
+    const provInfo = AI_PROVIDER_PRESETS[activeProv];
+    if (provInfo?.requiresKey && !savedAiConfig.saved_providers.includes(activeProv)) {
+      addToast(
+        "warn",
+        `Chưa lưu API Key cho ${provInfo.label}. Vui lòng lưu API Key trong tab Cài đặt trước!`
+      );
+      return;
+    }
+
+    if (activeProv !== "ollama") {
+      const fileNameOnly = convSourcePath.split(/[\\/]/).pop() || convSourcePath;
+      const confirmed = await ask(
+        `Bạn sắp gửi nội dung văn bản mẫu '${fileNameOnly}' tới ${provInfo?.label || activeProv} (${savedAiConfig.ai_model}) để gợi ý biến Template.\n\n⚠️ Cảnh báo bảo mật: File mẫu có dữ liệu cứng sẽ được gửi tới nhà cung cấp Cloud theo API Key của bạn. Nếu là hồ sơ mật không được rời khỏi máy, hãy hủy và dùng Ollama (Chạy cục bộ).\n\nTiếp tục phân tích file mẫu này?`,
+        { title: "Xác nhận gửi file Word mẫu lên Cloud AI", kind: "warning" }
+      );
+      if (!confirmed) return;
+    }
+
+    setConvLoading(true);
+    setConvPreview(null);
+    setConvSaveResult(null);
+    try {
+      const res = await api.aiTemplateConvertPreview({
+        sourceDocxPath: convSourcePath.trim(),
+        option: convOption || selectedOption || "",
+      });
+      setConvPreview(res);
+      setConvOutputPath(res.suggested_output_path);
+      setConvSelectedIds(new Set(res.items.map((it) => it.item_id)));
+      const mapEdits: Record<string, string> = {};
+      res.items.forEach((it) => {
+        mapEdits[it.item_id] = it.new_text;
+      });
+      setConvEditedPlaceholders(mapEdits);
+      addToast(
+        "success",
+        `AI đã đề xuất ${res.items.length} vị trí biến hóa cho '${res.source_file}'!`
+      );
+    } catch (e: any) {
+      addToast("error", `Lỗi phân tích file Word mẫu: ${e}`);
+    } finally {
+      setConvLoading(false);
+    }
+  };
+
+  const handleSaveConvertedTemplate = async () => {
+    if (!convPreview) return;
+    const chosen = convPreview.items
+      .filter((it) => convSelectedIds.has(it.item_id))
+      .map((it) => ({
+        old_text: it.old_text,
+        new_text: (convEditedPlaceholders[it.item_id] ?? it.new_text).trim(),
+      }))
+      .filter((it) => it.old_text && it.new_text);
+
+    if (chosen.length === 0) {
+      addToast("warn", "Chưa chọn mục thay thế nào để xuất Template!");
+      return;
+    }
+    if (!convOutputPath.trim()) {
+      addToast("warn", "Vui lòng nhập đường dẫn lưu file Template mới!");
+      return;
+    }
+
+    if (savedAiConfig.ai_confirm_before_write) {
+      const ok = await ask(
+        `Tạo file Template mới tại:\n${convOutputPath}\n\n(Áp dụng ${chosen.length} quy tắc biến hóa, giữ nguyên 100% file gốc '${convPreview.source_file}')?`,
+        { title: "Xác nhận xuất file Template mới", kind: "info" }
+      );
+      if (!ok) return;
+    }
+
+    setConvSaving(true);
+    try {
+      const res = await api.aiTemplateConvertSave({
+        sourceDocxPath: convPreview.source_path,
+        outputDocxPath: convOutputPath.trim(),
+        replacements: chosen,
+        overwrite: convOverwrite,
+      });
+      setConvSaveResult(res);
+      addToast(
+        "success",
+        `Đã tạo Template mới '${res.output_name}' (${res.total_replacements} vị trí đã thay)!`
+      );
+      await Promise.all([refreshKisorApi(false, false), loadCheckpoints()]);
+    } catch (e: any) {
+      addToast("error", `Lỗi lưu Template mới: ${e}`);
+    } finally {
+      setConvSaving(false);
     }
   };
 
@@ -1326,6 +1617,151 @@ function App() {
     }
   };
 
+  // ── Wave 3.2 Handlers: NĐ 30/2020 & Soát chính tả .docx ──
+
+  const handlePickPostDocx = async () => {
+    try {
+      const picked = await openDialog({
+        multiple: false,
+        directory: false,
+        title: "Chọn file Word (.docx) cần kiểm tra NĐ 30 & Soát chính tả",
+        filters: [{ name: "Word Document (.docx)", extensions: ["docx"] }],
+      });
+      if (typeof picked === "string" && picked.trim()) {
+        setPostDocxPath(picked.trim());
+        setNd30Preview(null);
+        setNd30ApplyResult(null);
+        setSpellResult(null);
+      }
+    } catch (e: any) {
+      addToast("error", `Không thể chọn file .docx: ${e}`);
+    }
+  };
+
+  const handlePreviewNd30 = async (overridePath?: string) => {
+    const p = (overridePath ?? postDocxPath).trim();
+    if (!p) {
+      addToast("warn", "Vui lòng chọn tệp .docx để kiểm tra thể thức NĐ 30!");
+      return;
+    }
+    setNd30Loading(true);
+    setNd30ApplyResult(null);
+    try {
+      const res = await api.docxNd30Preview(p);
+      setNd30Preview(res);
+      const totalIssues = res.blockers.length + res.advisories.length;
+      addToast(
+        totalIssues === 0 ? "success" : "info",
+        totalIssues === 0
+          ? `'${res.file_name}' đã đạt chuẩn NĐ 30/2020!`
+          : `Phát hiện ${res.blockers.length} lỗi thể thức và ${res.advisories.length} điểm lưu ý trong '${res.file_name}'.`
+      );
+    } catch (e: any) {
+      addToast("error", `Lỗi kiểm tra NĐ 30: ${e}`);
+    } finally {
+      setNd30Loading(false);
+    }
+  };
+
+  const handleApplyNd30 = async () => {
+    if (!postDocxPath.trim()) return;
+    if (!nd30FixMargins && !nd30FixFont && !nd30CleanWs) {
+      addToast("warn", "Vui lòng chọn ít nhất 1 tùy chọn chuẩn hóa!");
+      return;
+    }
+    const ok = await ask(
+      `Áp dụng chuẩn hóa NĐ 30/2020 lên tệp '${postDocxPath.split(/[\\/]/).pop()}'?\n\nHệ thống sẽ tự động chụp bản sao lưu (Checkpoint) trước khi ghi để bạn có thể Hoàn tác 1 click.`,
+      { title: "Xác nhận chuẩn hóa NĐ 30", kind: "info" }
+    );
+    if (!ok) return;
+
+    setNd30Applying(true);
+    try {
+      const res = await api.docxNd30Apply({
+        docxPath: postDocxPath.trim(),
+        fixMarginsA4: nd30FixMargins,
+        fixFontTnr: nd30FixFont,
+        cleanWhitespace: nd30CleanWs,
+        expectedSha256: nd30Preview?.file_sha256 || "",
+      });
+      setNd30ApplyResult(res);
+      addToast("success", `Đã chuẩn hóa NĐ 30 cho '${res.file_name}'!`);
+      const [refreshed] = await Promise.all([
+        api.docxNd30Preview(postDocxPath.trim()),
+        loadCheckpoints(),
+      ]);
+      setNd30Preview(refreshed);
+    } catch (e: any) {
+      addToast("error", `Lỗi áp dụng chuẩn hóa NĐ 30: ${e}`);
+    } finally {
+      setNd30Applying(false);
+    }
+  };
+
+  const handleRunDocxSpellcheck = async () => {
+    const p = postDocxPath.trim();
+    if (!p) {
+      addToast("warn", "Vui lòng chọn tệp .docx cần soát chính tả!");
+      return;
+    }
+
+    let useAi = spellIncludeAi;
+    if (useAi) {
+      const activeProv = savedAiConfig.ai_provider || "gemini";
+      const provInfo = AI_PROVIDER_PRESETS[activeProv];
+      if (provInfo?.requiresKey && !savedAiConfig.saved_providers.includes(activeProv)) {
+        addToast(
+          "warn",
+          `Chưa lưu API Key cho ${provInfo.label} — sẽ chạy soát chính tả Lớp 1 (Offline).`
+        );
+        useAi = false;
+      } else if (activeProv !== "ollama") {
+        const fileNameOnly = p.split(/[\\/]/).pop() || p;
+        const confirmed = await ask(
+          `Gửi nội dung tệp '${fileNameOnly}' tới ${provInfo?.label || activeProv} (${savedAiConfig.ai_model}) để soát chính tả ngữ nghĩa Lớp 2?\n\n⚠️ Cảnh báo bảo mật: Văn bản đầu ra có thể chứa thông tin gói thầu/nhà thầu. Nếu muốn hoàn toàn offline, hãy tắt tùy chọn AI hoặc dùng Ollama local.`,
+          { title: "Xác nhận gửi văn bản lên Cloud AI", kind: "warning" }
+        );
+        if (!confirmed) return;
+      }
+    }
+
+    setSpellLoading(true);
+    setSpellResult(null);
+    try {
+      const res = await api.docxSpellcheck(p, useAi);
+      setSpellResult(res);
+      addToast(
+        res.issues_count === 0 ? "success" : "info",
+        res.issues_count === 0
+          ? `Không phát hiện lỗi chính tả trong '${res.file_name}'!`
+          : `Phát hiện ${res.issues_count} lỗi / từ nghi vấn trong '${res.file_name}'.`
+      );
+    } catch (e: any) {
+      addToast("error", `Lỗi soát chính tả .docx: ${e}`);
+    } finally {
+      setSpellLoading(false);
+    }
+  };
+
+  const handleAddSpellException = async (term: string) => {
+    try {
+      await api.docxSpellcheckException(term);
+      addToast("success", `Đã thêm '${term}' vào từ điển ngoại lệ!`);
+      setSpellResult((prev) =>
+        prev
+          ? {
+              ...prev,
+              issues: prev.issues.filter((it) => it.token.toLowerCase() !== term.toLowerCase()),
+              issues_count: prev.issues.filter((it) => it.token.toLowerCase() !== term.toLowerCase())
+                .length,
+            }
+          : prev
+      );
+    } catch (e: any) {
+      addToast("error", `Lỗi thêm ngoại lệ: ${e}`);
+    }
+  };
+
   const handleMscLookup = async () => {
     const trimmed = mscCode.trim().toUpperCase();
     if (!trimmed) {
@@ -1524,17 +1960,51 @@ function App() {
             {!sidebarCollapsed && <span>Log & Kết quả</span>}
           </button>
           <button
-            className={`nav-item ${activeTab === "tools" ? "active" : ""}`}
+            className={`nav-item ${activeTab === "cleaner" ? "active" : ""}`}
             onClick={() => {
-              setActiveTab("tools");
+              setActiveTab("cleaner");
+              if (excelTargets.length === 0) loadExcelTargets();
+            }}
+            title="Làm sạch Excel (Offline)"
+          >
+            <CleanIcon size={19} />
+            {!sidebarCollapsed && <span>Làm sạch Excel</span>}
+          </button>
+          <button
+            className={`nav-item ${activeTab === "ai_extract" ? "active" : ""}`}
+            onClick={() => {
+              setActiveTab("ai_extract");
               if (excelTargets.length === 0) loadExcelTargets();
               loadAiConfig();
               if (!ocrStatus) loadOcrStatus();
             }}
-            title="Công cụ"
+            title="Đọc PDF / Ảnh → Excel (AI)"
           >
-            <Wrench size={19} />
-            {!sidebarCollapsed && <span>Công cụ</span>}
+            <FileUp size={19} />
+            {!sidebarCollapsed && <span>PDF/Ảnh → Excel</span>}
+          </button>
+          <button
+            className={`nav-item ${activeTab === "tpl_convert" ? "active" : ""}`}
+            onClick={() => {
+              setActiveTab("tpl_convert");
+              loadAiConfig();
+              if (!convOption && selectedOption) setConvOption(selectedOption);
+            }}
+            title="Trợ lý Template .docx (AI)"
+          >
+            <Wand2 size={19} />
+            {!sidebarCollapsed && <span>Trợ lý Template</span>}
+          </button>
+          <button
+            className={`nav-item ${activeTab === "msc" ? "active" : ""}`}
+            onClick={() => {
+              setActiveTab("msc");
+              if (excelTargets.length === 0) loadExcelTargets();
+            }}
+            title="Tra cứu Mua sắm công → Excel"
+          >
+            <Search size={19} />
+            {!sidebarCollapsed && <span>Mua sắm công</span>}
           </button>
           <button
             className={`nav-item ${activeTab === "settings" ? "active" : ""}`}
@@ -1577,7 +2047,10 @@ function App() {
             <h1>
               {activeTab === "generate" && "Sinh Văn Bản Tự Động (KisorDoc)"}
               {activeTab === "jobs" && "Log & Kết Quả Xử Lý"}
-              {activeTab === "tools" && "Công Cụ Dữ Liệu & Mua Sắm Công"}
+              {activeTab === "cleaner" && "Làm Sạch & Chuẩn Hóa Excel (Offline)"}
+              {activeTab === "ai_extract" && "Đọc PDF / Ảnh → Đẩy Vào Excel (AI)"}
+              {activeTab === "tpl_convert" && "Trợ Lý Template .docx (AI)"}
+              {activeTab === "msc" && "Tra Cứu Mua Sắm Công → Excel"}
               {activeTab === "settings" && "Cấu Hình Hệ Thống"}
             </h1>
             <p className="subtitle">
@@ -1585,10 +2058,16 @@ function App() {
                 "Chọn quy trình, gói dữ liệu (theo cột Show) và template Word (theo cột Name)"}
               {activeTab === "jobs" &&
                 "Theo dõi tiến trình, xem log chi tiết, hủy job hoặc mở thư mục đầu ra"}
-              {activeTab === "tools" &&
-                "Làm sạch & chuẩn hóa Excel offline (kèm sao lưu hoàn tác 1 click) hoặc tra cứu công khai từ Mua sắm công"}
+              {activeTab === "cleaner" &&
+                "Chuẩn hóa cột giá (trị lỗi |float), ngày tháng, SĐT/CCCD/MST, TCVN3/VNI kèm sao lưu hoàn tác 1 click"}
+              {activeTab === "ai_extract" &&
+                "Bóc tách Quyết định, Báo giá, TBMT từ PDF/Ảnh bằng AI Vision hoặc WinRT OCR offline vào Excel"}
+              {activeTab === "tpl_convert" &&
+                "Chuyển file Word (.docx) mẫu sang Template Jinja2 hoặc chẩn đoán/vá lỗi template có sẵn"}
+              {activeTab === "msc" &&
+                "Tra cứu công khai theo số KHLCNT (PL...) hoặc TBMT (IB...) không cần đăng nhập và đẩy vào Excel"}
               {activeTab === "settings" &&
-                "Quản lý kết nối KisorDoc API, thư mục dự án (.env) và bản sao lưu hoàn tác (Checkpoint)"}
+                "Quản lý kết nối KisorDoc API, cấu hình AI (BYOK), thư mục dự án (.env) và bản sao lưu (Checkpoint)"}
             </p>
           </div>
           <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
@@ -1896,8 +2375,34 @@ function App() {
                           <strong>❌ Biến thiếu trong Excel / Tables:</strong>
                           <ul style={{ margin: "6px 0 0 18px" }}>
                             {placeholderReport.missing_by_template.map((item) => (
-                              <li key={item.template}>
-                                <b>{item.template}:</b> <code>{item.vars.join(", ")}</code>
+                              <li
+                                key={item.template}
+                                style={{
+                                  display: "flex",
+                                  justifyContent: "space-between",
+                                  alignItems: "center",
+                                  gap: "8px",
+                                  flexWrap: "wrap",
+                                  marginBottom: "6px",
+                                }}
+                              >
+                                <span>
+                                  <b>{item.template}:</b> <code>{item.vars.join(", ")}</code>
+                                </span>
+                                <button
+                                  type="button"
+                                  className="secondary-btn sm-btn"
+                                  onClick={() =>
+                                    handleOpenDiagnoseTemplate({
+                                      option: selectedOption,
+                                      templateName: item.template,
+                                      missingVars: item.vars,
+                                    })
+                                  }
+                                  title="Dùng AI phân tích lỗi biến / cú pháp Jinja2 (chế độ Schema-only không gửi dữ liệu thật)"
+                                >
+                                  <Wand2 size={13} /> AI giải thích & sửa lỗi
+                                </button>
                               </li>
                             ))}
                           </ul>
@@ -2181,7 +2686,7 @@ function App() {
                                 </td>
                                 <td>
                                   {f.success && f.output_path ? (
-                                    <div style={{ display: "flex", gap: "6px" }}>
+                                    <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
                                       <button
                                         className="secondary-btn sm-btn"
                                         onClick={() => api.openFile(f.output_path!)}
@@ -2194,7 +2699,36 @@ function App() {
                                       >
                                         <FolderOpen size={13} /> Thư mục
                                       </button>
+                                      <button
+                                        className="secondary-btn sm-btn"
+                                        onClick={() => {
+                                          setPostDocxPath(f.output_path!);
+                                          setNd30Preview(null);
+                                          setNd30ApplyResult(null);
+                                          setSpellResult(null);
+                                          setActiveTab("tpl_convert");
+                                          handlePreviewNd30(f.output_path!);
+                                        }}
+                                        title="Kiểm tra NĐ 30 & Soát chính tả file này"
+                                      >
+                                        <CheckCircle size={13} /> NĐ 30 / Chính tả
+                                      </button>
                                     </div>
+                                  ) : !f.success ? (
+                                    <button
+                                      type="button"
+                                      className="secondary-btn sm-btn"
+                                      onClick={() =>
+                                        handleOpenDiagnoseTemplate({
+                                          option: activeJob.request?.option || selectedOption,
+                                          templateName: f.template_name,
+                                          errorMessage: f.error || "",
+                                        })
+                                      }
+                                      title="Nhờ AI chẩn đoán lỗi Jinja2 / docxtpl và gợi ý bản vá trực tiếp trên template này"
+                                    >
+                                      <Wand2 size={13} /> AI giải thích & sửa lỗi
+                                    </button>
                                   ) : (
                                     <span style={{ color: "var(--text-muted)", fontSize: "12px" }}>
                                       —
@@ -2315,43 +2849,656 @@ function App() {
             </div>
           )}
 
-          {activeTab === "tools" && (
+          {activeTab === "tpl_convert" && (
             <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
-              {/* Thanh chuyển công cụ */}
-              <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
-                <button
-                  type="button"
-                  className={toolMode === "cleaner" ? "primary-btn" : "secondary-btn"}
-                  onClick={() => setToolMode("cleaner")}
-                >
-                  <CleanIcon size={15} />
-                  Làm sạch & Chuẩn hóa Excel (Offline)
-                </button>
-                <button
-                  type="button"
-                  className={toolMode === "ai_extract" ? "primary-btn" : "secondary-btn"}
-                  onClick={() => {
-                    setToolMode("ai_extract");
-                    if (excelTargets.length === 0) loadExcelTargets();
-                    loadAiConfig();
-                    if (!ocrStatus) loadOcrStatus();
-                  }}
-                >
-                  <FileUp size={15} />
-                  Đọc PDF / Ảnh → Đẩy vào Excel (AI)
-                </button>
-                <button
-                  type="button"
-                  className={toolMode === "msc" ? "primary-btn" : "secondary-btn"}
-                  onClick={() => setToolMode("msc")}
-                >
-                  <Search size={15} />
-                  Tra cứu Mua sắm công → Excel
-                </button>
-              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+                  {/* Thẻ A: Chuyển file .docx thường -> Template KisorDoc mới */}
+                  <div className="panel-card" style={{ marginBottom: 0 }}>
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        flexWrap: "wrap",
+                        gap: "8px",
+                        marginBottom: "12px",
+                      }}
+                    >
+                      <h3 style={{ margin: 0 }}>
+                        1. Tạo Template Mới Từ File Word (.docx) Có Sẵn Dữ Liệu Cứng
+                      </h3>
+                      <button
+                        type="button"
+                        className="secondary-btn"
+                        style={{ padding: "4px 10px", fontSize: "0.8rem" }}
+                        onClick={handlePickDocxForDiagnose}
+                        title="Chọn 1 file Template .docx đang bị lỗi cú pháp Jinja2 để AI chẩn đoán & vá lỗi"
+                      >
+                        <Wand2 size={14} /> Chẩn đoán & Vá lỗi 1 Template có sẵn...
+                      </button>
+                    </div>
 
-              {toolMode === "ai_extract" && (
-                <>
+                    <div
+                      style={{
+                        display: "grid",
+                        gridTemplateColumns: "1.6fr minmax(190px, 0.8fr) auto",
+                        gap: "12px",
+                        alignItems: "end",
+                      }}
+                    >
+                      <div className="form-group">
+                        <label>File Word (.docx) mẫu có số liệu thật</label>
+                        <div style={{ display: "flex", gap: "8px" }}>
+                          <input
+                            type="text"
+                            className="text-input"
+                            value={convSourcePath}
+                            onChange={(e) => setConvSourcePath(e.target.value)}
+                            placeholder="Chọn file Tờ trình / Quyết định .docx mẫu..."
+                          />
+                          <button
+                            type="button"
+                            className="secondary-btn"
+                            onClick={handlePickConvertSourceDocx}
+                          >
+                            <FolderOpen size={15} /> Chọn .docx
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="form-group">
+                        <label>Đối chiếu bộ biến của Quy trình</label>
+                        <select
+                          className="text-input"
+                          value={convOption || selectedOption}
+                          onChange={(e) => setConvOption(e.target.value)}
+                        >
+                          <option value="">-- Toàn bộ sheet Config --</option>
+                          {options.map((opt) => (
+                            <option key={opt.key} value={opt.key}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <button
+                          type="button"
+                          className="primary-btn"
+                          onClick={handleRunConvertPreview}
+                          disabled={convLoading || !convSourcePath.trim()}
+                        >
+                          <Bot size={15} />
+                          {convLoading ? "Đang phân tích..." : "Gợi Ý Biến Template"}
+                        </button>
+                      </div>
+                    </div>
+
+                    <p className="field-hint" style={{ marginTop: "8px" }}>
+                      AI sẽ tự động đối chiếu nội dung văn bản mẫu với danh mục biến{" "}
+                      <code>Config</code> &amp; <code>Tables</code> của KisorDoc (kèm bộ lọc{" "}
+                      <code>|date</code>, <code>|date_long</code>, <code>|number</code>,{" "}
+                      <code>|upper</code>) và xuất ra tệp mới{" "}
+                      <code>&lt;TenFile&gt;-Template.docx</code>,{" "}
+                      <strong>không bao giờ ghi đè lên file mẫu gốc</strong>.
+                    </p>
+                  </div>
+
+                  {convPreview && (
+                    <div className="panel-card" style={{ marginBottom: 0 }}>
+                      <div
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          flexWrap: "wrap",
+                          gap: "8px",
+                          marginBottom: "8px",
+                        }}
+                      >
+                        <div>
+                          <h3 style={{ margin: 0 }}>
+                            Bảng Ánh Xạ Đề Xuất ({convPreview.items.length} mục — đang chọn{" "}
+                            {convSelectedIds.size})
+                          </h3>
+                          <div style={{ fontSize: "0.82rem", opacity: 0.85, marginTop: "2px" }}>
+                            {convPreview.summary}
+                          </div>
+                        </div>
+                        <div style={{ display: "flex", gap: "8px" }}>
+                          <button
+                            type="button"
+                            className="secondary-btn sm-btn"
+                            onClick={() =>
+                              setConvSelectedIds(new Set(convPreview.items.map((i) => i.item_id)))
+                            }
+                          >
+                            <CheckSquare size={13} /> Chọn tất cả
+                          </button>
+                          <button
+                            type="button"
+                            className="secondary-btn sm-btn"
+                            onClick={() => setConvSelectedIds(new Set())}
+                          >
+                            <Square size={13} /> Bỏ chọn
+                          </button>
+                        </div>
+                      </div>
+
+                      <div
+                        style={{
+                          fontSize: "0.78rem",
+                          padding: "6px 10px",
+                          borderRadius: "8px",
+                          border: "1px solid var(--border-color)",
+                          marginBottom: "10px",
+                        }}
+                      >
+                        Model: <code>{convPreview.usage.model}</code> ({convPreview.usage.latency_ms}{" "}
+                        ms) • Tokens: <strong>{convPreview.usage.prompt_tokens}</strong> in +{" "}
+                        <strong>{convPreview.usage.completion_tokens}</strong> out ={" "}
+                        <strong>{convPreview.usage.total_tokens}</strong> • Chi phí ước tính:{" "}
+                        <strong>
+                          {!convPreview.usage.is_cloud
+                            ? "$0 (Local)"
+                            : convPreview.usage.cost_known
+                            ? `$${convPreview.usage.estimated_cost_usd.toFixed(6)}`
+                            : "Chưa có bảng giá"}
+                        </strong>
+                      </div>
+
+                      {convPreview.items.length > 0 && (
+                        <div
+                          style={{
+                            maxHeight: "360px",
+                            overflowY: "auto",
+                            border: "1px solid var(--border-color)",
+                            borderRadius: "8px",
+                            marginBottom: "14px",
+                          }}
+                        >
+                          <table
+                            style={{
+                              width: "100%",
+                              borderCollapse: "collapse",
+                              fontSize: "0.82rem",
+                            }}
+                          >
+                            <thead>
+                              <tr
+                                style={{
+                                  textAlign: "left",
+                                  borderBottom: "1px solid var(--border-color)",
+                                  background: "var(--bg-muted, rgba(0,0,0,0.03))",
+                                }}
+                              >
+                                <th style={{ padding: "8px 10px", width: "36px" }}>Chọn</th>
+                                <th style={{ padding: "8px 10px" }}>Giá trị cứng trong file mẫu</th>
+                                <th style={{ padding: "8px 10px" }}>Thay bằng Placeholder Jinja2</th>
+                                <th style={{ padding: "8px 10px", width: "70px" }}>Số chỗ</th>
+                                <th style={{ padding: "8px 10px" }}>Ghi chú / Config</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {convPreview.items.map((it) => {
+                                const checked = convSelectedIds.has(it.item_id);
+                                return (
+                                  <tr
+                                    key={it.item_id}
+                                    style={{
+                                      borderBottom: "1px solid var(--border-color)",
+                                      opacity: checked ? 1 : 0.55,
+                                    }}
+                                  >
+                                    <td style={{ padding: "6px 10px" }}>
+                                      <input
+                                        type="checkbox"
+                                        checked={checked}
+                                        onChange={() =>
+                                          setConvSelectedIds((prev) => {
+                                            const next = new Set(prev);
+                                            if (next.has(it.item_id)) next.delete(it.item_id);
+                                            else next.add(it.item_id);
+                                            return next;
+                                          })
+                                        }
+                                      />
+                                    </td>
+                                    <td style={{ padding: "6px 10px", color: "#b91c1c" }}>
+                                      <code>{it.old_text}</code>
+                                    </td>
+                                    <td style={{ padding: "6px 10px" }}>
+                                      <input
+                                        type="text"
+                                        className="text-input"
+                                        style={{ fontFamily: "monospace", fontSize: "0.8rem" }}
+                                        value={convEditedPlaceholders[it.item_id] ?? it.new_text}
+                                        onChange={(e) =>
+                                          setConvEditedPlaceholders((prev) => ({
+                                            ...prev,
+                                            [it.item_id]: e.target.value,
+                                          }))
+                                        }
+                                      />
+                                    </td>
+                                    <td style={{ padding: "6px 10px", textAlign: "center" }}>
+                                      {it.occurrences}
+                                    </td>
+                                    <td style={{ padding: "6px 10px" }}>
+                                      <span
+                                        style={{
+                                          fontSize: "0.72rem",
+                                          padding: "1px 6px",
+                                          borderRadius: "999px",
+                                          marginRight: "6px",
+                                          background: it.in_config
+                                            ? "rgba(22, 163, 74, 0.14)"
+                                            : "rgba(217, 119, 6, 0.14)",
+                                          color: it.in_config ? "#15803d" : "#b45309",
+                                        }}
+                                      >
+                                        {it.in_config ? "Có trong Config" : "Biến gợi ý mới"}
+                                      </span>
+                                      {it.reason}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+
+                      <div
+                        style={{
+                          display: "grid",
+                          gridTemplateColumns: "1fr auto",
+                          gap: "10px",
+                          alignItems: "end",
+                        }}
+                      >
+                        <div className="form-group">
+                          <label>Đường dẫn xuất file Template mới (.docx — không trùng file gốc)</label>
+                          <input
+                            type="text"
+                            className="text-input"
+                            value={convOutputPath}
+                            onChange={(e) => setConvOutputPath(e.target.value)}
+                          />
+                          <label
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: "6px",
+                              marginTop: "6px",
+                              fontSize: "0.8rem",
+                              cursor: "pointer",
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={convOverwrite}
+                              onChange={(e) => setConvOverwrite(e.target.checked)}
+                            />
+                            Cho phép ghi đè nếu file Template đích đã tồn tại (tự chụp Checkpoint)
+                          </label>
+                        </div>
+
+                        <div>
+                          <button
+                            type="button"
+                            className="primary-btn"
+                            onClick={handleSaveConvertedTemplate}
+                            disabled={convSaving || convSelectedIds.size === 0}
+                          >
+                            <Wand2 size={15} />
+                            {convSaving
+                              ? "Đang xuất Template..."
+                              : `Xuất File Template (${convSelectedIds.size} mục)`}
+                          </button>
+                        </div>
+                      </div>
+
+                      {convSaveResult && (
+                        <div
+                          className="conn-banner ok"
+                          style={{
+                            marginTop: "12px",
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            flexWrap: "wrap",
+                            gap: "8px",
+                          }}
+                        >
+                          <span>
+                            <strong>✓ Đã xuất {convSaveResult.output_name}</strong> (
+                            {convSaveResult.total_replacements} vị trí đã chuyển đổi • Cú pháp
+                            docxtpl:{" "}
+                            {convSaveResult.dry_run_syntax_ok
+                              ? "✓ Hợp lệ"
+                              : `⚠️ ${convSaveResult.dry_run_error}`}
+                            )
+                          </span>
+                          <div style={{ display: "flex", gap: "6px" }}>
+                            <button
+                              type="button"
+                              className="secondary-btn sm-btn"
+                              onClick={() => api.openFile(convSaveResult.output_path)}
+                            >
+                              <FileText size={13} /> Mở Word
+                            </button>
+                            <button
+                              type="button"
+                              className="secondary-btn sm-btn"
+                              onClick={() => api.openFolder(convSaveResult.output_path)}
+                            >
+                              <FolderOpen size={13} /> Thư mục
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Thẻ B: Chuẩn hóa NĐ 30/2020 & Soát chính tả 2 lớp (Đợt 3.2) */}
+                  <div className="panel-card" style={{ marginBottom: 0 }}>
+                    <h3 style={{ marginTop: 0, marginBottom: "10px" }}>
+                      2. Chuẩn Hóa NĐ 30/2020 &amp; Soát Chính Tả Tiếng Việt (.docx — Offline)
+                    </h3>
+                    <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+                      <input
+                        type="text"
+                        className="text-input"
+                        style={{ flex: 1, minWidth: "260px" }}
+                        value={postDocxPath}
+                        onChange={(e) => {
+                          setPostDocxPath(e.target.value);
+                          setNd30Preview(null);
+                          setNd30ApplyResult(null);
+                          setSpellResult(null);
+                        }}
+                        placeholder="Chọn file Word (.docx) đầu ra hoặc bất kỳ..."
+                      />
+                      <button
+                        type="button"
+                        className="secondary-btn"
+                        onClick={handlePickPostDocx}
+                      >
+                        <FolderOpen size={15} /> Chọn .docx
+                      </button>
+                      <button
+                        type="button"
+                        className="primary-btn"
+                        onClick={() => handlePreviewNd30()}
+                        disabled={nd30Loading || !postDocxPath.trim()}
+                      >
+                        <Search size={15} />
+                        {nd30Loading ? "Đang kiểm tra..." : "Kiểm tra NĐ 30"}
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary-btn"
+                        onClick={handleRunDocxSpellcheck}
+                        disabled={spellLoading || !postDocxPath.trim()}
+                      >
+                        <CheckCircle size={15} />
+                        {spellLoading ? "Đang soát..." : "Soát chính tả"}
+                      </button>
+                    </div>
+
+                    <div
+                      style={{
+                        display: "flex",
+                        gap: "16px",
+                        flexWrap: "wrap",
+                        alignItems: "center",
+                        marginTop: "10px",
+                        fontSize: "0.83rem",
+                      }}
+                    >
+                      <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", cursor: "pointer" }}>
+                        <input
+                          type="checkbox"
+                          checked={nd30FixMargins}
+                          onChange={(e) => setNd30FixMargins(e.target.checked)}
+                        />
+                        Chuẩn hóa khổ A4 &amp; lề NĐ 30 (2–2–3–1.5 cm)
+                      </label>
+                      <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", cursor: "pointer" }}>
+                        <input
+                          type="checkbox"
+                          checked={nd30FixFont}
+                          onChange={(e) => setNd30FixFont(e.target.checked)}
+                        />
+                        Font Times New Roman
+                      </label>
+                      <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", cursor: "pointer" }}>
+                        <input
+                          type="checkbox"
+                          checked={nd30CleanWs}
+                          onChange={(e) => setNd30CleanWs(e.target.checked)}
+                        />
+                        Dọn khoảng trắng, dòng trống cuối &amp; TCVN3/VNI → Unicode
+                      </label>
+                      <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", cursor: "pointer" }}>
+                        <input
+                          type="checkbox"
+                          checked={spellIncludeAi}
+                          onChange={(e) => setSpellIncludeAi(e.target.checked)}
+                        />
+                        Kèm AI soát văn phong (Lớp 2)
+                      </label>
+                    </div>
+
+                    {nd30Preview && (
+                      <div style={{ marginTop: "14px", display: "flex", flexDirection: "column", gap: "10px" }}>
+                        <div
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            flexWrap: "wrap",
+                            gap: "10px",
+                            padding: "8px 10px",
+                            borderRadius: "8px",
+                            border: "1px solid var(--border-color)",
+                            fontSize: "0.83rem",
+                          }}
+                        >
+                          <span>
+                            Kết quả NĐ 30 cho <strong>{nd30Preview.file_name}</strong>:{" "}
+                            <strong style={{ color: nd30Preview.blockers.length > 0 ? "#dc2626" : "#15803d" }}>
+                              {nd30Preview.blockers.length} lỗi thể thức
+                            </strong>{" "}
+                            •{" "}
+                            <strong style={{ color: nd30Preview.advisories.length > 0 ? "#d97706" : "#15803d" }}>
+                              {nd30Preview.advisories.length} điểm lưu ý
+                            </strong>
+                          </span>
+                          <button
+                            type="button"
+                            className="primary-btn sm-btn"
+                            onClick={handleApplyNd30}
+                            disabled={nd30Applying}
+                          >
+                            <CleanIcon size={13} />
+                            {nd30Applying ? "Đang sao lưu & chuẩn hóa..." : "Áp Dụng Chuẩn Hóa NĐ 30"}
+                          </button>
+                        </div>
+
+                        {(nd30Preview.blockers.length > 0 || nd30Preview.advisories.length > 0) && (
+                          <div
+                            style={{
+                              maxHeight: "220px",
+                              overflowY: "auto",
+                              display: "flex",
+                              flexDirection: "column",
+                              gap: "6px",
+                            }}
+                          >
+                            {nd30Preview.blockers.map((b, idx) => (
+                              <div
+                                key={`b_${idx}`}
+                                className="conn-banner err"
+                                style={{ marginTop: 0, padding: "6px 10px", fontSize: "0.82rem" }}
+                              >
+                                ❌ <strong>[{b.location}]</strong> {b.message}
+                              </div>
+                            ))}
+                            {nd30Preview.advisories.map((a, idx) => (
+                              <div
+                                key={`a_${idx}`}
+                                style={{
+                                  padding: "6px 10px",
+                                  borderRadius: "8px",
+                                  border: "1px solid rgba(217, 119, 6, 0.35)",
+                                  background: "rgba(217, 119, 6, 0.06)",
+                                  fontSize: "0.82rem",
+                                }}
+                              >
+                                ⚠️ <strong>[{a.location}]</strong> {a.message}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {nd30ApplyResult && (
+                      <div
+                        className="conn-banner ok"
+                        style={{
+                          marginTop: "12px",
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          flexWrap: "wrap",
+                          gap: "8px",
+                        }}
+                      >
+                        <span>
+                          <strong>✓ Đã chuẩn hóa NĐ 30 cho {nd30ApplyResult.file_name}</strong> (
+                          {nd30ApplyResult.fixed_sections} section • {nd30ApplyResult.fixed_fonts} font •{" "}
+                          {nd30ApplyResult.fixed_paragraphs} đoạn văn • xóa{" "}
+                          {nd30ApplyResult.removed_empty_paragraphs} dòng trống thừa)
+                        </span>
+                        <div style={{ display: "flex", gap: "6px" }}>
+                          <button
+                            type="button"
+                            className="secondary-btn sm-btn"
+                            onClick={() => api.openFile(nd30ApplyResult.file_path)}
+                          >
+                            <FileText size={13} /> Mở Word
+                          </button>
+                          <button
+                            type="button"
+                            className="secondary-btn sm-btn"
+                            onClick={() => handleUndoCheckpoint(nd30ApplyResult.checkpoint_id)}
+                            disabled={undoingId === nd30ApplyResult.checkpoint_id}
+                          >
+                            <RotateCcw size={13} /> Hoàn tác ngay
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {spellResult && (
+                      <div style={{ marginTop: "14px", display: "flex", flexDirection: "column", gap: "8px" }}>
+                        <div style={{ fontSize: "0.84rem", fontWeight: 600 }}>
+                          Kết quả soát chính tả ({spellResult.checked_paragraphs} đoạn văn):{" "}
+                          {spellResult.summary}
+                          {spellResult.usage && (
+                            <span style={{ fontWeight: 400, opacity: 0.8, marginLeft: "8px" }}>
+                              (AI: {spellResult.usage.total_tokens} tokens •{" "}
+                              {!spellResult.usage.is_cloud
+                                ? "$0 Local"
+                                : spellResult.usage.cost_known
+                                ? `$${spellResult.usage.estimated_cost_usd.toFixed(6)}`
+                                : "Chưa rõ giá"}
+                              )
+                            </span>
+                          )}
+                        </div>
+
+                        {spellResult.issues.length > 0 && (
+                          <div
+                            style={{
+                              maxHeight: "300px",
+                              overflowY: "auto",
+                              border: "1px solid var(--border-color)",
+                              borderRadius: "8px",
+                            }}
+                          >
+                            <table
+                              style={{
+                                width: "100%",
+                                borderCollapse: "collapse",
+                                fontSize: "0.82rem",
+                              }}
+                            >
+                              <thead>
+                                <tr
+                                  style={{
+                                    textAlign: "left",
+                                    borderBottom: "1px solid var(--border-color)",
+                                    background: "var(--bg-muted, rgba(0,0,0,0.03))",
+                                  }}
+                                >
+                                  <th style={{ padding: "7px 10px" }}>Vị trí</th>
+                                  <th style={{ padding: "7px 10px" }}>Từ / Cụm từ</th>
+                                  <th style={{ padding: "7px 10px" }}>Gợi ý sửa</th>
+                                  <th style={{ padding: "7px 10px" }}>Lý do</th>
+                                  <th style={{ padding: "7px 10px", width: "120px" }}>Thao tác</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {spellResult.issues.map((it, idx) => (
+                                  <tr
+                                    key={`${it.location}_${it.token}_${idx}`}
+                                    style={{ borderBottom: "1px solid var(--border-color)" }}
+                                  >
+                                    <td style={{ padding: "6px 10px", whiteSpace: "nowrap" }}>
+                                      {it.location}
+                                    </td>
+                                    <td style={{ padding: "6px 10px", color: "#b91c1c" }}>
+                                      <code>{it.token}</code>
+                                      <div style={{ fontSize: "0.74rem", opacity: 0.72, color: "inherit" }}>
+                                        ...{it.context}...
+                                      </div>
+                                    </td>
+                                    <td style={{ padding: "6px 10px", color: "#15803d" }}>
+                                      {it.suggestion ? <code>{it.suggestion}</code> : "—"}
+                                    </td>
+                                    <td style={{ padding: "6px 10px" }}>{it.reason}</td>
+                                    <td style={{ padding: "6px 10px" }}>
+                                      {it.source !== "ai" && (
+                                        <button
+                                          type="button"
+                                          className="secondary-btn sm-btn"
+                                          onClick={() => handleAddSpellException(it.token)}
+                                          title="Lưu từ này vào từ điển ngoại lệ để không báo lại lần sau"
+                                        >
+                                          <Plus size={12} /> Ngoại lệ
+                                        </button>
+                                      )}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+            </div>
+          )}
+
+          {activeTab === "ai_extract" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
                   <div className="panel-card" style={{ marginBottom: 0 }}>
                     <div
                       style={{
@@ -2864,11 +4011,11 @@ function App() {
                       </div>
                     </div>
                   )}
-                </>
-              )}
+            </div>
+          )}
 
-              {toolMode === "cleaner" && (
-                <>
+          {activeTab === "cleaner" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
                   <div className="panel-card" style={{ marginBottom: 0 }}>
                     <div
                       style={{
@@ -3380,11 +4527,11 @@ function App() {
                       )}
                     </div>
                   )}
-                </>
-              )}
+            </div>
+          )}
 
-              {toolMode === "msc" && (
-                <>
+          {activeTab === "msc" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
               <div className="panel-card" style={{ marginBottom: 0 }}>
                 <h3 style={{ marginBottom: "10px" }}>1. Tra Cứu Từ Cổng Mua Sắm Công (Công Khai)</h3>
                 <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
@@ -3637,8 +4784,6 @@ function App() {
                     )}
                   </div>
                 </div>
-              )}
-                </>
               )}
             </div>
           )}
@@ -4387,6 +5532,286 @@ function App() {
           )}
         </div>
       </main>
+
+      {/* Modal Chẩn Đoán & Vá Lỗi Template .docx (Wave 3.1) */}
+      {tplDiagModalOpen && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(0, 0, 0, 0.45)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 2000,
+            padding: "20px",
+          }}
+        >
+          <div
+            className="panel-card"
+            style={{
+              width: "min(860px, 95vw)",
+              maxHeight: "88vh",
+              overflowY: "auto",
+              marginBottom: 0,
+              boxShadow: "0 20px 50px rgba(0,0,0,0.3)",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                gap: "10px",
+                marginBottom: "12px",
+              }}
+            >
+              <div>
+                <h3 style={{ margin: 0, display: "flex", alignItems: "center", gap: "8px" }}>
+                  <Wand2 size={18} /> AI Chẩn Đoán & Vá Lỗi Template: {tplDiagTargetLabel}
+                </h3>
+                <div style={{ fontSize: "0.76rem", opacity: 0.8, marginTop: "3px" }}>
+                  🔒 Chế độ <strong>Schema-only</strong>: Chỉ gửi cấu trúc thẻ Jinja2 &amp; tên biến
+                  Config, không gửi dữ liệu thật của gói thầu.
+                </div>
+              </div>
+              <button
+                type="button"
+                className="secondary-btn sm-btn"
+                onClick={() => setTplDiagModalOpen(false)}
+              >
+                Đóng
+              </button>
+            </div>
+
+            {tplDiagLoading && (
+              <div style={{ padding: "24px", textAlign: "center", fontSize: "0.9rem" }}>
+                Đang đọc cấu trúc XML <code>.docx</code>, kiểm tra biên dịch <code>docxtpl</code> và
+                nhờ AI phân tích nguyên nhân...
+              </div>
+            )}
+
+            {!tplDiagLoading && tplDiagResult && (
+              <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+                <div
+                  style={{
+                    fontSize: "0.78rem",
+                    padding: "7px 10px",
+                    borderRadius: "8px",
+                    border: "1px solid var(--border-color)",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    flexWrap: "wrap",
+                    gap: "8px",
+                  }}
+                >
+                  <span>
+                    File: <code>{tplDiagResult.template_file}</code> • Kiểm tra cú pháp Jinja2:{" "}
+                    <strong
+                      style={{
+                        color: tplDiagResult.current_syntax_ok ? "#15803d" : "#dc2626",
+                      }}
+                    >
+                      {tplDiagResult.current_syntax_ok
+                        ? "✓ Hợp lệ"
+                        : `✗ Lỗi (${tplDiagResult.current_syntax_error})`}
+                    </strong>
+                  </span>
+                  <span>
+                    Tokens: <strong>{tplDiagResult.usage.total_tokens}</strong> • Chi phí:{" "}
+                    <strong>
+                      {!tplDiagResult.usage.is_cloud
+                        ? "$0 (Local)"
+                        : tplDiagResult.usage.cost_known
+                        ? `$${tplDiagResult.usage.estimated_cost_usd.toFixed(6)}`
+                        : "Chưa rõ"}
+                    </strong>
+                  </span>
+                </div>
+
+                <div
+                  style={{
+                    padding: "10px 12px",
+                    borderRadius: "8px",
+                    border: "1px solid var(--border-color)",
+                    background: "var(--bg-muted, rgba(0,0,0,0.03))",
+                    fontSize: "0.86rem",
+                    lineHeight: 1.55,
+                  }}
+                >
+                  <strong>💡 Kết luận chẩn đoán:</strong>
+                  <div style={{ marginTop: "4px", whiteSpace: "pre-wrap" }}>
+                    {tplDiagResult.diagnosis}
+                  </div>
+                </div>
+
+                {tplDiagResult.patches.length > 0 ? (
+                  <div>
+                    <div
+                      style={{
+                        fontWeight: 600,
+                        fontSize: "0.86rem",
+                        marginBottom: "8px",
+                      }}
+                    >
+                      Đề xuất bản vá trực tiếp trên <code>.docx</code> ({tplDiagResult.patches.length}{" "}
+                      mục — giữ nguyên font &amp; bảng):
+                    </div>
+                    <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                      {tplDiagResult.patches.map((p) => {
+                        const checked = tplSelectedPatchIds.has(p.patch_id);
+                        return (
+                          <div
+                            key={p.patch_id}
+                            style={{
+                              border: "1px solid var(--border-color)",
+                              borderRadius: "8px",
+                              padding: "10px",
+                              opacity: checked ? 1 : 0.55,
+                            }}
+                          >
+                            <label
+                              style={{
+                                display: "flex",
+                                alignItems: "center",
+                                gap: "8px",
+                                fontWeight: 600,
+                                fontSize: "0.83rem",
+                                cursor: "pointer",
+                              }}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() =>
+                                  setTplSelectedPatchIds((prev) => {
+                                    const next = new Set(prev);
+                                    if (next.has(p.patch_id)) next.delete(p.patch_id);
+                                    else next.add(p.patch_id);
+                                    return next;
+                                  })
+                                }
+                              />
+                              <span>
+                                {p.reason} ({p.occurrences} vị trí trong file)
+                              </span>
+                            </label>
+                            <div
+                              style={{
+                                display: "grid",
+                                gridTemplateColumns: "1fr 1fr",
+                                gap: "8px",
+                                marginTop: "8px",
+                                fontSize: "0.8rem",
+                              }}
+                            >
+                              <div>
+                                <div style={{ opacity: 0.75, marginBottom: "2px" }}>Cũ (trong file):</div>
+                                <div
+                                  style={{
+                                    padding: "6px 8px",
+                                    borderRadius: "6px",
+                                    background: "rgba(220, 38, 38, 0.08)",
+                                    color: "#b91c1c",
+                                    fontFamily: "monospace",
+                                    wordBreak: "break-all",
+                                  }}
+                                >
+                                  {p.old_text}
+                                </div>
+                              </div>
+                              <div>
+                                <div style={{ opacity: 0.75, marginBottom: "2px" }}>
+                                  Mới (có thể sửa tay trước khi áp dụng):
+                                </div>
+                                <input
+                                  type="text"
+                                  className="text-input"
+                                  style={{ fontFamily: "monospace", fontSize: "0.8rem" }}
+                                  value={tplEditedNewTexts[p.patch_id] ?? p.new_text}
+                                  onChange={(e) =>
+                                    setTplEditedNewTexts((prev) => ({
+                                      ...prev,
+                                      [p.patch_id]: e.target.value,
+                                    }))
+                                  }
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "flex-end",
+                        gap: "10px",
+                        marginTop: "14px",
+                      }}
+                    >
+                      <button
+                        type="button"
+                        className="secondary-btn"
+                        onClick={() => api.openFile(tplDiagResult.template_path)}
+                      >
+                        <FileText size={14} /> Mở Template trong Word
+                      </button>
+                      <button
+                        type="button"
+                        className="primary-btn"
+                        onClick={handleApplyTemplatePatches}
+                        disabled={tplApplyingPatch || tplSelectedPatchIds.size === 0}
+                      >
+                        <CheckCircle size={15} />
+                        {tplApplyingPatch
+                          ? "Đang sao lưu & vá file..."
+                          : `Áp Dụng Bản Vá (${tplSelectedPatchIds.size})`}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="field-hint">
+                    Không có bản vá tự động nào cần thay thế trực tiếp trên file (hãy xem kết luận
+                    chẩn đoán ở trên — ví dụ trường dữ liệu cần bổ sung trong sheet Config hoặc
+                    Excel).
+                  </div>
+                )}
+
+                {tplPatchResult && (
+                  <div
+                    className="conn-banner ok"
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      flexWrap: "wrap",
+                      gap: "8px",
+                    }}
+                  >
+                    <span>
+                      <strong>
+                        ✓ Đã vá {tplPatchResult.total_replacements} vị trí trong{" "}
+                        {tplPatchResult.template_file}
+                      </strong>{" "}
+                      — Kiểm tra biên dịch <code>docxtpl</code>: ✓ Hợp lệ!
+                    </span>
+                    <button
+                      type="button"
+                      className="secondary-btn sm-btn"
+                      onClick={() => handleUndoCheckpoint(tplPatchResult.checkpoint_id)}
+                      disabled={undoingId === tplPatchResult.checkpoint_id}
+                    >
+                      <RotateCcw size={13} /> Hoàn tác ngay
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

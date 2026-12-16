@@ -124,6 +124,92 @@ pub struct AiAuditPackageApiRequest {
     pub include_ai: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiTemplatePatchItem {
+    pub old_text: String,
+    #[serde(default)]
+    pub new_text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiTemplateDiagnoseApiRequest {
+    #[serde(default)]
+    pub option: String,
+    #[serde(default)]
+    pub template_name: String,
+    #[serde(default)]
+    pub template_path: String,
+    #[serde(default)]
+    pub error_message: String,
+    #[serde(default)]
+    pub missing_vars: Vec<String>,
+    pub schema_only: bool,
+    pub provider: String,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub model: String,
+    pub max_file_mb: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiTemplateApplyPatchApiRequest {
+    #[serde(default)]
+    pub option: String,
+    #[serde(default)]
+    pub template_name: String,
+    #[serde(default)]
+    pub template_path: String,
+    pub patches: Vec<AiTemplatePatchItem>,
+    #[serde(default)]
+    pub expected_sha256: String,
+    pub require_valid_syntax: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiTemplateConvertPreviewApiRequest {
+    pub source_docx_path: String,
+    #[serde(default)]
+    pub option: String,
+    pub provider: String,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub model: String,
+    pub max_file_mb: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiTemplateConvertSaveApiRequest {
+    pub source_docx_path: String,
+    pub output_docx_path: String,
+    pub replacements: Vec<AiTemplatePatchItem>,
+    #[serde(default)]
+    pub overwrite: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocxNd30ApplyApiRequest {
+    pub docx_path: String,
+    pub fix_margins_a4: bool,
+    pub fix_font_tnr: bool,
+    pub clean_whitespace: bool,
+    #[serde(default)]
+    pub expected_sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocxSpellcheckApiRequest {
+    pub docx_path: String,
+    pub include_ai: bool,
+    pub provider: String,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub model: String,
+    pub max_file_mb: u32,
+}
+
 fn base_url(api_url: &str) -> String {
     api_url.trim().trim_end_matches('/').to_string()
 }
@@ -605,6 +691,161 @@ pub async fn ai_audit_package(
         .send()
         .await
         .map_err(|e| AppError::Other(format!("Lỗi gọi /ai/audit-package: {}", e)))?;
+    handle_response(resp).await
+}
+
+pub async fn ai_template_diagnose(
+    client: &reqwest::Client,
+    api_url: &str,
+    req: &AiTemplateDiagnoseApiRequest,
+    api_key: Option<&str>,
+) -> Result<serde_json::Value, AppError> {
+    ensure_loopback_api_url(api_url)?;
+    let url = format!("{}/ai/template/diagnose", base_url(api_url));
+    let mut builder = client
+        .post(&url)
+        .timeout(std::time::Duration::from_secs(75))
+        .json(req);
+    if let Some(k) = api_key {
+        let trimmed = k.trim();
+        if !trimmed.is_empty() {
+            builder = builder.header("X-AI-API-Key", trimmed);
+        }
+    }
+    let resp = builder
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi gọi /ai/template/diagnose: {}", e)))?;
+    handle_response(resp).await
+}
+
+pub async fn ai_template_apply_patch(
+    client: &reqwest::Client,
+    api_url: &str,
+    req: &AiTemplateApplyPatchApiRequest,
+) -> Result<serde_json::Value, AppError> {
+    ensure_loopback_api_url(api_url)?;
+    let url = format!("{}/ai/template/apply-patch", base_url(api_url));
+    let resp = client
+        .post(&url)
+        .json(req)
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi gọi /ai/template/apply-patch: {}", e)))?;
+    handle_response(resp).await
+}
+
+pub async fn ai_template_convert_preview(
+    client: &reqwest::Client,
+    api_url: &str,
+    req: &AiTemplateConvertPreviewApiRequest,
+    api_key: Option<&str>,
+) -> Result<serde_json::Value, AppError> {
+    ensure_loopback_api_url(api_url)?;
+    let url = format!("{}/ai/template/convert-preview", base_url(api_url));
+    let mut builder = client
+        .post(&url)
+        .timeout(std::time::Duration::from_secs(90))
+        .json(req);
+    if let Some(k) = api_key {
+        let trimmed = k.trim();
+        if !trimmed.is_empty() {
+            builder = builder.header("X-AI-API-Key", trimmed);
+        }
+    }
+    let resp = builder
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi gọi /ai/template/convert-preview: {}", e)))?;
+    handle_response(resp).await
+}
+
+pub async fn ai_template_convert_save(
+    client: &reqwest::Client,
+    api_url: &str,
+    req: &AiTemplateConvertSaveApiRequest,
+) -> Result<serde_json::Value, AppError> {
+    ensure_loopback_api_url(api_url)?;
+    let url = format!("{}/ai/template/convert-save", base_url(api_url));
+    let resp = client
+        .post(&url)
+        .json(req)
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi gọi /ai/template/convert-save: {}", e)))?;
+    handle_response(resp).await
+}
+
+pub async fn docx_nd30_preview(
+    client: &reqwest::Client,
+    api_url: &str,
+    docx_path: &str,
+) -> Result<serde_json::Value, AppError> {
+    ensure_loopback_api_url(api_url)?;
+    let url = format!("{}/docx/nd30-preview", base_url(api_url));
+    let resp = client
+        .post(&url)
+        .json(&serde_json::json!({ "docx_path": docx_path }))
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi gọi /docx/nd30-preview: {}", e)))?;
+    handle_response(resp).await
+}
+
+pub async fn docx_nd30_apply(
+    client: &reqwest::Client,
+    api_url: &str,
+    req: &DocxNd30ApplyApiRequest,
+) -> Result<serde_json::Value, AppError> {
+    ensure_loopback_api_url(api_url)?;
+    let url = format!("{}/docx/nd30-apply", base_url(api_url));
+    let resp = client
+        .post(&url)
+        .json(req)
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi gọi /docx/nd30-apply: {}", e)))?;
+    handle_response(resp).await
+}
+
+pub async fn docx_spellcheck(
+    client: &reqwest::Client,
+    api_url: &str,
+    req: &DocxSpellcheckApiRequest,
+    api_key: Option<&str>,
+) -> Result<serde_json::Value, AppError> {
+    ensure_loopback_api_url(api_url)?;
+    let url = format!("{}/docx/spellcheck", base_url(api_url));
+    let mut builder = client
+        .post(&url)
+        .timeout(std::time::Duration::from_secs(75))
+        .json(req);
+    if let Some(k) = api_key {
+        let trimmed = k.trim();
+        if !trimmed.is_empty() {
+            builder = builder.header("X-AI-API-Key", trimmed);
+        }
+    }
+    let resp = builder
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi gọi /docx/spellcheck: {}", e)))?;
+    handle_response(resp).await
+}
+
+pub async fn docx_spellcheck_exception(
+    client: &reqwest::Client,
+    api_url: &str,
+    term: &str,
+) -> Result<serde_json::Value, AppError> {
+    ensure_loopback_api_url(api_url)?;
+    let url = format!("{}/docx/spellcheck-exception", base_url(api_url));
+    let resp = client
+        .post(&url)
+        .json(&serde_json::json!({ "term": term }))
+        .send()
+        .await
+        .map_err(|e| AppError::Other(format!("Lỗi gọi /docx/spellcheck-exception: {}", e)))?;
     handle_response(resp).await
 }
 

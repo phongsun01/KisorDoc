@@ -105,6 +105,134 @@ export interface AiAuditPackageResponse {
   usage: AiUsageInfo | null;
 }
 
+export interface AiTemplatePatchProposal {
+  patch_id: string;
+  old_text: string;
+  new_text: string;
+  reason: string;
+  occurrences: number;
+}
+
+export interface AiTemplateDiagnoseResponse {
+  ok: boolean;
+  template_name: string;
+  template_file: string;
+  template_path: string;
+  file_sha256: string;
+  schema_only: boolean;
+  current_syntax_ok: boolean;
+  current_syntax_error: string;
+  tagged_paragraphs_count: number;
+  diagnosis: string;
+  patches: AiTemplatePatchProposal[];
+  unmatched_suggestions: { old_text: string; new_text: string; reason: string }[];
+  usage: AiUsageInfo;
+}
+
+export interface AiTemplateApplyPatchResponse {
+  ok: boolean;
+  template_name: string;
+  template_file: string;
+  template_path: string;
+  applied_patches: number;
+  total_replacements: number;
+  checkpoint_id: string;
+  new_sha256: string;
+  dry_run_syntax_ok: boolean;
+  dry_run_error: string;
+  undeclared_vars: string[];
+}
+
+export interface AiTemplateConvertItem {
+  item_id: string;
+  old_text: string;
+  new_text: string;
+  variable: string;
+  in_config: boolean;
+  occurrences: number;
+  reason: string;
+}
+
+export interface AiTemplateConvertPreviewResponse {
+  ok: boolean;
+  source_file: string;
+  source_path: string;
+  suggested_output_path: string;
+  option: string;
+  summary: string;
+  items: AiTemplateConvertItem[];
+  usage: AiUsageInfo;
+}
+
+export interface AiTemplateConvertSaveResponse {
+  ok: boolean;
+  source_path: string;
+  output_path: string;
+  output_name: string;
+  selected_items: number;
+  total_replacements: number;
+  checkpoint_id: string | null;
+  dry_run_syntax_ok: boolean;
+  dry_run_error: string;
+  undeclared_vars: string[];
+}
+
+export interface DocxNd30Issue {
+  category: string;
+  location: string;
+  message: string;
+}
+
+export interface DocxNd30PreviewResponse {
+  ok: boolean;
+  file_name: string;
+  file_path: string;
+  file_sha256: string;
+  blockers: DocxNd30Issue[];
+  advisories: DocxNd30Issue[];
+  summary_counts: {
+    sections_need_margin_fix: number;
+    non_tnr_runs: number;
+    legacy_encoding_paras: number;
+    whitespace_fixable_paras: number;
+    trailing_empty_paras: number;
+    consecutive_blanks: number;
+  };
+}
+
+export interface DocxNd30ApplyResponse {
+  ok: boolean;
+  file_name: string;
+  file_path: string;
+  checkpoint_id: string;
+  new_sha256: string;
+  fixed_sections: number;
+  fixed_fonts: number;
+  fixed_paragraphs: number;
+  removed_empty_paragraphs: number;
+}
+
+export interface DocxSpellIssue {
+  kind: "typo" | "invalid_syllable" | "duplicate_word" | "ai_style" | string;
+  token: string;
+  suggestion: string;
+  reason: string;
+  location: string;
+  context: string;
+  source: string;
+}
+
+export interface DocxSpellcheckResponse {
+  ok: boolean;
+  file_name: string;
+  file_path: string;
+  checked_paragraphs: number;
+  issues_count: number;
+  summary: string;
+  issues: DocxSpellIssue[];
+  usage: AiUsageInfo | null;
+}
+
 export interface KisorProjectConfig {
   project_path: string;
   data_folder: string;
@@ -476,4 +604,77 @@ export const api = {
       packageLabel: payload.packageLabel,
       includeAi: payload.includeAi ?? true,
     }),
+  aiTemplateDiagnose: (payload: {
+    option?: string;
+    templateName?: string;
+    templatePath?: string;
+    errorMessage?: string;
+    missingVars?: string[];
+  }) =>
+    invoke<AiTemplateDiagnoseResponse>("ai_template_diagnose", {
+      option: payload.option ?? "",
+      templateName: payload.templateName ?? "",
+      templatePath: payload.templatePath ?? "",
+      errorMessage: payload.errorMessage ?? "",
+      missingVars: payload.missingVars ?? [],
+    }),
+  aiTemplateApplyPatch: (payload: {
+    option?: string;
+    templateName?: string;
+    templatePath?: string;
+    patches: { old_text: string; new_text: string }[];
+    expectedSha256?: string;
+    requireValidSyntax?: boolean;
+  }) =>
+    invoke<AiTemplateApplyPatchResponse>("ai_template_apply_patch", {
+      option: payload.option ?? "",
+      templateName: payload.templateName ?? "",
+      templatePath: payload.templatePath ?? "",
+      patches: payload.patches,
+      expectedSha256: payload.expectedSha256 ?? "",
+      requireValidSyntax: payload.requireValidSyntax ?? true,
+    }),
+  aiTemplateConvertPreview: (payload: {
+    sourceDocxPath: string;
+    option?: string;
+  }) =>
+    invoke<AiTemplateConvertPreviewResponse>("ai_template_convert_preview", {
+      sourceDocxPath: payload.sourceDocxPath,
+      option: payload.option ?? "",
+    }),
+  aiTemplateConvertSave: (payload: {
+    sourceDocxPath: string;
+    outputDocxPath: string;
+    replacements: { old_text: string; new_text: string }[];
+    overwrite?: boolean;
+  }) =>
+    invoke<AiTemplateConvertSaveResponse>("ai_template_convert_save", {
+      sourceDocxPath: payload.sourceDocxPath,
+      outputDocxPath: payload.outputDocxPath,
+      replacements: payload.replacements,
+      overwrite: payload.overwrite ?? false,
+    }),
+  docxNd30Preview: (docxPath: string) =>
+    invoke<DocxNd30PreviewResponse>("docx_nd30_preview", { docxPath }),
+  docxNd30Apply: (payload: {
+    docxPath: string;
+    fixMarginsA4: boolean;
+    fixFontTnr: boolean;
+    cleanWhitespace: boolean;
+    expectedSha256?: string;
+  }) =>
+    invoke<DocxNd30ApplyResponse>("docx_nd30_apply", {
+      docxPath: payload.docxPath,
+      fixMarginsA4: payload.fixMarginsA4,
+      fixFontTnr: payload.fixFontTnr,
+      cleanWhitespace: payload.cleanWhitespace,
+      expectedSha256: payload.expectedSha256 ?? "",
+    }),
+  docxSpellcheck: (docxPath: string, includeAi = false) =>
+    invoke<DocxSpellcheckResponse>("docx_spellcheck", { docxPath, includeAi }),
+  docxSpellcheckException: (term: string) =>
+    invoke<{ ok: boolean; term: string; total_learned_exceptions: number }>(
+      "docx_spellcheck_exception",
+      { term }
+    ),
 };

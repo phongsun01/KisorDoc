@@ -78,6 +78,14 @@ pub fn run() {
             ai_ocr_status,
             ai_extract_to_excel_preview,
             ai_audit_package,
+            ai_template_diagnose,
+            ai_template_apply_patch,
+            ai_template_convert_preview,
+            ai_template_convert_save,
+            docx_nd30_preview,
+            docx_nd30_apply,
+            docx_spellcheck,
+            docx_spellcheck_exception,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

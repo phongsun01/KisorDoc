@@ -1199,6 +1199,283 @@ def api_ai_audit_package(
 
 
 # ──────────────────────────────────────────────────────────────────────────────
+# Trợ lý AI — Đợt 3.1 (Chẩn đoán/vá lỗi Template .docx & Chuyển .docx thường → Template)
+# ──────────────────────────────────────────────────────────────────────────────
+
+class AiTemplateDiagnoseRequest(BaseModel):
+    option:        str = ""
+    template_name: str = ""
+    template_path: str = ""
+    error_message: str = ""
+    missing_vars:  List[str] = []
+    schema_only:   bool = True
+    provider:      str = "gemini"
+    base_url:      str = ""
+    model:         str = ""
+    max_file_mb:   int = 15
+
+
+class AiTemplatePatchItem(BaseModel):
+    old_text: str
+    new_text: str = ""
+
+
+class AiTemplateApplyPatchRequest(BaseModel):
+    option:               str = ""
+    template_name:        str = ""
+    template_path:        str = ""
+    patches:              List[AiTemplatePatchItem]
+    expected_sha256:      str = ""
+    require_valid_syntax: bool = True
+
+
+class AiTemplateConvertPreviewRequest(BaseModel):
+    source_docx_path: str
+    option:           str = ""
+    provider:         str = "gemini"
+    base_url:         str = ""
+    model:            str = ""
+    max_file_mb:      int = 15
+
+
+class AiTemplateConvertSaveRequest(BaseModel):
+    source_docx_path: str
+    output_docx_path: str
+    replacements:     List[AiTemplatePatchItem]
+    overwrite:        bool = False
+
+
+@app.post("/ai/template/diagnose", tags=["ai-template"])
+def api_ai_template_diagnose(
+    body: AiTemplateDiagnoseRequest,
+    request: Request,
+    x_ai_api_key: Optional[str] = Header(default=None, alias="X-AI-API-Key"),
+):
+    """Chẩn đoán lỗi cú pháp Jinja2/docxtpl hoặc biến sai tên trong template .docx (mặc định schema_only=True)."""
+    _require_loopback(request)
+    try:
+        from kisorlib.ai_template import diagnose_template_error
+
+        cfg = load_config()
+        return diagnose_template_error(
+            cfg=cfg,
+            option=body.option,
+            template_name=body.template_name,
+            template_path=body.template_path,
+            error_message=body.error_message,
+            missing_vars=body.missing_vars,
+            schema_only=body.schema_only,
+            provider=body.provider,
+            api_key=x_ai_api_key or "",
+            base_url=body.base_url,
+            model=body.model,
+            max_file_mb=body.max_file_mb,
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        from kisorlib.ai_client import AiClientError
+
+        if isinstance(exc, AiClientError):
+            raise HTTPException(status_code=exc.status_code, detail=str(exc))
+        raise HTTPException(status_code=502, detail=f"Lỗi chẩn đoán template: {exc}")
+
+
+@app.post("/ai/template/apply-patch", tags=["ai-template"])
+def api_ai_template_apply_patch(body: AiTemplateApplyPatchRequest, request: Request):
+    """Chụp Checkpoint, áp dụng bản vá lên XML của template .docx và chạy dry-run docxtpl (chỉ loopback)."""
+    _require_loopback(request)
+    try:
+        from kisorlib.ai_template import apply_template_patches
+
+        cfg = load_config()
+        return apply_template_patches(
+            cfg=cfg,
+            patches=[{"old_text": p.old_text, "new_text": p.new_text} for p in body.patches],
+            option=body.option,
+            template_name=body.template_name,
+            template_path=body.template_path,
+            expected_sha256=body.expected_sha256,
+            require_valid_syntax=body.require_valid_syntax,
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/ai/template/convert-preview", tags=["ai-template"])
+def api_ai_template_convert_preview(
+    body: AiTemplateConvertPreviewRequest,
+    request: Request,
+    x_ai_api_key: Optional[str] = Header(default=None, alias="X-AI-API-Key"),
+):
+    """Đọc file .docx mẫu có dữ liệu cứng và gợi ý danh sách thay thế sang biến {{...}} của KisorDoc."""
+    _require_loopback(request)
+    try:
+        from kisorlib.ai_template import convert_docx_to_template_preview
+
+        cfg = load_config()
+        return convert_docx_to_template_preview(
+            cfg=cfg,
+            source_docx_path=body.source_docx_path,
+            option=body.option,
+            provider=body.provider,
+            api_key=x_ai_api_key or "",
+            base_url=body.base_url,
+            model=body.model,
+            max_file_mb=body.max_file_mb,
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        from kisorlib.ai_client import AiClientError
+
+        if isinstance(exc, AiClientError):
+            raise HTTPException(status_code=exc.status_code, detail=str(exc))
+        raise HTTPException(status_code=502, detail=f"Lỗi phân tích chuyển đổi template: {exc}")
+
+
+@app.post("/ai/template/convert-save", tags=["ai-template"])
+def api_ai_template_convert_save(body: AiTemplateConvertSaveRequest, request: Request):
+    """Lưu file Template .docx mới (không ghi đè file gốc) từ danh sách thay thế người dùng đã tick chọn."""
+    _require_loopback(request)
+    try:
+        from kisorlib.ai_template import convert_docx_to_template_save
+
+        cfg = load_config()
+        return convert_docx_to_template_save(
+            cfg=cfg,
+            source_docx_path=body.source_docx_path,
+            output_docx_path=body.output_docx_path,
+            replacements=[{"old_text": r.old_text, "new_text": r.new_text} for r in body.replacements],
+            overwrite=body.overwrite,
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except (FileExistsError, PermissionError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Hậu xử lý .docx — Đợt 3.2 (Chuẩn hóa NĐ 30/2020 & Soát chính tả 2 lớp)
+# ──────────────────────────────────────────────────────────────────────────────
+
+class DocxNd30PreviewRequest(BaseModel):
+    docx_path: str
+
+
+class DocxNd30ApplyRequest(BaseModel):
+    docx_path:        str
+    fix_margins_a4:   bool = True
+    fix_font_tnr:     bool = True
+    clean_whitespace: bool = True
+    expected_sha256:  str = ""
+
+
+class DocxSpellcheckRequest(BaseModel):
+    docx_path:   str
+    include_ai:  bool = False
+    provider:    str = "gemini"
+    base_url:    str = ""
+    model:       str = ""
+    max_file_mb: int = 15
+
+
+class DocxSpellExceptionRequest(BaseModel):
+    term: str
+
+
+@app.post("/docx/nd30-preview", tags=["docx"])
+def api_docx_nd30_preview(body: DocxNd30PreviewRequest, request: Request):
+    """Kiểm tra thể thức văn bản hành chính theo NĐ 30/2020/NĐ-CP (100% offline, chỉ loopback)."""
+    _require_loopback(request)
+    try:
+        from kisorlib.docx_postprocess import preview_docx_nd30
+
+        return preview_docx_nd30(body.docx_path)
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/docx/nd30-apply", tags=["docx"])
+def api_docx_nd30_apply(body: DocxNd30ApplyRequest, request: Request):
+    """Chụp Checkpoint và áp dụng chuẩn hóa NĐ 30/2020 lên file .docx (chỉ loopback)."""
+    _require_loopback(request)
+    try:
+        from kisorlib.docx_postprocess import apply_docx_nd30
+
+        cfg = load_config()
+        return apply_docx_nd30(
+            cfg=cfg,
+            docx_path=body.docx_path,
+            fix_margins_a4=body.fix_margins_a4,
+            fix_font_tnr=body.fix_font_tnr,
+            clean_whitespace=body.clean_whitespace,
+            expected_sha256=body.expected_sha256,
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/docx/spellcheck", tags=["docx"])
+def api_docx_spellcheck(
+    body: DocxSpellcheckRequest,
+    request: Request,
+    x_ai_api_key: Optional[str] = Header(default=None, alias="X-AI-API-Key"),
+):
+    """Soát chính tả 2 lớp cho .docx: Lớp 1 offline (từ điển + âm tiết + lặp từ), Lớp 2 AI tùy chọn."""
+    _require_loopback(request)
+    try:
+        from kisorlib.docx_postprocess import spellcheck_docx
+
+        cfg = load_config()
+        return spellcheck_docx(
+            cfg=cfg,
+            docx_path=body.docx_path,
+            include_ai=body.include_ai,
+            provider=body.provider,
+            api_key=x_ai_api_key or "",
+            base_url=body.base_url,
+            model=body.model,
+            max_file_mb=body.max_file_mb,
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        from kisorlib.ai_client import AiClientError
+
+        if isinstance(exc, AiClientError):
+            raise HTTPException(status_code=exc.status_code, detail=str(exc))
+        raise HTTPException(status_code=502, detail=f"Lỗi soát chính tả .docx: {exc}")
+
+
+@app.post("/docx/spellcheck-exception", tags=["docx"])
+def api_docx_spellcheck_exception(body: DocxSpellExceptionRequest, request: Request):
+    """Thêm từ vào danh sách ngoại lệ chính tả tự học của KisorDoc (chỉ loopback)."""
+    _require_loopback(request)
+    try:
+        from kisorlib.docx_postprocess import add_spell_exception
+
+        cfg = load_config()
+        return add_spell_exception(cfg, body.term)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+# ──────────────────────────────────────────────────────────────────────────────
 # Entry point (chạy độc lập, không qua runner.py)
 # ──────────────────────────────────────────────────────────────────────────────
 

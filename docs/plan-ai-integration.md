@@ -1,7 +1,7 @@
 # Kế hoạch nâng cấp KisorDoc: Làm sạch dữ liệu, Tích hợp AI (BYOK) & Trợ lý Template
 
 - **Ngày lập:** 11/12/2026 (Cập nhật rút gọn còn 3 đợt triển khai trọng tâm + Backlog)
-- **Tham chiếu kiến trúc:** `docs/docs-reverse-rainyai/` & `docs/docs-reverse-phan-mem-ho-tro-van-phong/`
+- **Tham chiếu kiến trúc:** `docs/docs-reverse-rainyai/`, `docs/docs-reverse-phan-mem-ho-tro-van-phong/` & `docs/docs-reverse-chuan-hoa-the-thuc/`
 - **Mục tiêu:** Giải quyết dứt điểm các bài toán sát lõi sinh hồ sơ đấu thầu của KisorDoc theo thứ tự **dùng được ngay sau từng đợt**, không ôm đồm thành bộ phần mềm văn phòng cồng kềnh.
 
 ---
@@ -13,7 +13,7 @@
 | **Đợt 1** | Làm sạch Excel offline + Hệ thống Checkpoint/Undo (nền tảng ghi file an toàn) | Không cần | ✅ Hoàn thành (`v5.7.0`) |
 | **Đợt 2A** | Nền tảng BYOK (DPAPI Vault + AI Client đa provider + Đo token/chi phí + Cảnh báo cloud) | Có (hoặc Ollama local) | ✅ Hoàn thành (`v5.8.0`) |
 | **Đợt 2B** | OCR Offline (WinRT) + Đọc PDF/Ảnh đẩy vào Excel + Rà soát dữ liệu gói | Có (hoặc Ollama local) | ✅ Hoàn thành (`v5.9.0`) |
-| **Đợt 3** | Trợ lý Template `.docx` (sửa lỗi Jinja2, chuyển `.docx` → Template) + Chuẩn hóa NĐ 30 & Soát chính tả offline | Tùy chọn | ⬜ Chưa bắt đầu |
+| **Đợt 3** | Trợ lý Template `.docx` (sửa lỗi Jinja2, chuyển `.docx` → Template) + Chuẩn hóa NĐ 30 & Soát chính tả offline | Tùy chọn | ✅ Hoàn thành (`v5.10.0`) |
 | **Để sau** | Backlog: Chat Agent, công cụ PDF độc lập, so sánh `.docx`, tìm kiếm toàn văn, UX Dock/Live COM | — | ⏸️ Chờ sau Đợt 3 |
 
 > [!NOTE]
@@ -157,25 +157,28 @@ flowchart TD
 > *Mục tiêu: Giảm tối đa thời gian tạo và sửa lỗi template `docxtpl`/Jinja2, đồng thời chuẩn hóa văn bản đầu ra đúng thể thức hành chính Việt Nam.*
 
 ### 3.1. Trợ lý sửa lỗi & tạo Template `.docx` (`kisorlib/ai_template.py`)
-- [ ] `diagnose_template_error(...)`: đọc các đoạn văn/bảng chứa `{{` hoặc `{%` trong `.docx` + danh sách cột hợp lệ (mặc định chế độ `schema_only` — **không gửi dữ liệu thật**) → AI giải thích nguyên nhân và trả về danh sách patch `{ old_text, new_text, reason }`.
-- [ ] `apply_template_patches(...)`: mặc định hiện diff cho người dùng xác nhận → tự chụp checkpoint → vá trên `python-docx` giữ định dạng → chạy dry-run `docxtpl` xác nhận hết lỗi.
-- [ ] `convert_docx_to_template(...)`: đưa 1 file `.docx` mẫu có dữ liệu cứng → AI đề xuất bảng thay thế sang biến `{{...}}` của KisorDoc → người dùng tick chọn rồi xuất ra file mới `<TenFile>-Template.docx` (không ghi đè file gốc).
-- [ ] Thêm `/ai/template/diagnose`, `/ai/template/apply-patch`, `/ai/template/convert-preview`, `/ai/template/convert-save` (`_require_loopback`).
+- [x] `diagnose_template_error(...)`: đọc các đoạn văn/bảng chứa `{{`, `}}`, `{%`, `%}`, `<<`, `>>` trong `.docx` + danh sách biến hợp lệ từ `Config` & `Tables` (mặc định chế độ `schema_only=True` — **không gửi dữ liệu thật**) → AI giải thích nguyên nhân và trả về danh sách patch `{ patch_id, old_text, new_text, reason, occurrences }` đã kiểm chứng khớp thật trong `.docx`.
+- [x] `apply_template_patches(...)`: mặc định hiện diff cho người dùng xác nhận → kiểm tra khóa `expected_sha256` → vá trực tiếp trên WordprocessingML (`<w:r>`/`<w:t>`, xử lý được cả placeholder bị Word cắt qua nhiều run XML mà vẫn giữ nguyên font/in đậm/bảng) → chạy dry-run `docxtpl` xác nhận hết lỗi cú pháp Jinja2 → chụp Checkpoint & ghi nguyên tử.
+- [x] `convert_docx_to_template_preview(...)` & `convert_docx_to_template_save(...)`: đưa 1 file `.docx` mẫu có dữ liệu cứng → AI đối chiếu bộ biến `Config`/`Tables` của KisorDoc đề xuất bảng thay thế sang `{{...}}` → người dùng tick chọn/chỉnh sửa rồi xuất ra file mới `<TenFile>-Template.docx` (**chặn tuyệt đối** việc ghi đè lên file mẫu gốc).
+- [x] Thêm `/ai/template/diagnose`, `/ai/template/apply-patch`, `/ai/template/convert-preview`, `/ai/template/convert-save` (`_require_loopback`) + Tauri commands & UI Desktop.
 
 ### 3.2. Chuẩn hóa NĐ 30/2020 & Soát chính tả 2 lớp (`kisorlib/docx_postprocess.py`)
-- [ ] Chuẩn hóa thể thức hành chính **100% offline** (tùy chọn chạy trên file đầu ra): lề A4 `2-2-3-1.5`, font `Times New Roman 14`, dọn khoảng trắng kép / dòng trống liên tiếp / xóa trang trắng cuối văn bản, chuyển mã `TCVN3/VNI → Unicode`.
-- [ ] Soát chính tả tiếng Việt 2 lớp:
-  - **Lớp 1 (Offline, miễn phí):** bộ từ điển `.dic` + từ điển ngoại lệ chuyên ngành đấu thầu (`KHLCNT`, `TBMT`, `E-HSMT`, `KQLCNT`, `30/2020/NĐ-CP`, `05-HD/VPTW`...) cho phép người dùng tự thêm từ ngoại lệ.
-  - **Lớp 2 (AI tùy chọn):** kiểm tra câu chữ lủng củng/lặp từ sau khi trộn biến (có cảnh báo cloud & hiển thị token).
-- [ ] Thêm `POST /docx/normalize-nd30` và `POST /docx/spellcheck` (`_require_loopback`).
+- [x] Tái sử dụng tài nguyên đã kiểm chứng từ `D:\Antigravity\xlvp` (`kisorlib/spellcheck_data/` gồm `common_typos.json`, `exceptions.json`, `office_terms.txt` + quy tắc NĐ 30) để KisorDoc tự chạy độc lập.
+- [x] Chuẩn hóa thể thức hành chính **100% offline** (tùy chọn chạy trên file đầu ra hoặc 1 file `.docx` bất kỳ, có xem trước + `expected_sha256` + tự chụp Checkpoint trước khi ghi):
+  - Lề A4 `2-2-3-1.5`, font `Times New Roman`, dọn khoảng trắng kép / dòng trống liên tiếp / xóa đoạn trống cuối văn bản, chuẩn hóa Unicode NFC & chuyển mã `TCVN3/VNI → Unicode`.
+  - Rà soát chi tiết theo NĐ 30/2020/NĐ-CP: kiểm tra cặp **Quốc hiệu – Tiêu ngữ**, định dạng ngày tháng địa danh (`<Địa danh>, ngày ... tháng ... năm ...`), số ký hiệu văn bản và khối chữ ký.
+- [x] Soát chính tả tiếng Việt 2 lớp:
+  - **Lớp 1 (Offline, miễn phí):** Kiểm tra **cấu trúc âm tiết tiếng Việt hợp lệ** *(âm đầu + vần + vị trí dấu thanh — bắt lỗi gõ phím như `"nghiệm thhu"`, `"đinhj"`, `"bàc"` mà không báo sai hàng loạt tên nhà thầu/tên riêng)* + từ điển `common_typos` + phát hiện lặp từ (`duplicate_word`) + từ điển ngoại lệ chuyên ngành hành chính/đấu thầu (`KHLCNT`, `TBMT`, `E-HSMT`, `KQLCNT`, `30/2020/NĐ-CP`, `05-HD/VPTW`...) cho phép người dùng tự thêm từ ngoại lệ (`LearnedSpellStore`).
+  - **Lớp 2 (AI tùy chọn):** Kiểm tra câu chữ lủng củng/lặp từ sau khi trộn biến (có cảnh báo cloud mỗi lần gửi & hiển thị token/chi phí).
+- [x] Thêm `POST /docx/nd30-preview`, `POST /docx/nd30-apply`, `POST /docx/spellcheck` và `POST /docx/spellcheck-exception` (`_require_loopback`).
 
 ### 3.3. Giao diện, Kiểm thử, Nghiệm thu & Phát hành Đợt 3
-- [ ] Thêm nút **AI giải thích & sửa lỗi** tại kết quả **Quét Placeholder** và file lỗi trong **Lịch sử Job**.
-- [ ] Trong tab **Công cụ**, thêm mục **Tạo Template từ `.docx` mẫu** và **Chuẩn hóa NĐ 30 / Soát chính tả `.docx`**.
-- [ ] Viết unit test `tests/test_ai_template.py` và `tests/test_docx_postprocess.py`.
-- [ ] Pass toàn bộ: `pytest`, `npm run build`, `cargo check`.
-- [ ] **Kiểm chứng chạy thật:** Thử sửa lỗi thật trên 1 template có lỗi Jinja2/placeholder (như `9. TTr KH LCNT-Template.docx`) và chạy chuẩn hóa NĐ 30 + soát chính tả trên 1 file hồ sơ `.docx` thật, kiểm tra bảng/font không bị vỡ định dạng.
-- [ ] **Phát hành Đợt 3:** Cập nhật `docs/PRD-WordBatchProcessor.md`, `docs/huong-dan-chay-code.md`, `VERSION`, `CHANGELOG.md`, tạo `git tag` và đẩy lên GitHub.
+- [x] Thêm nút **AI giải thích & sửa lỗi** tại kết quả **Quét Placeholder** và file lỗi trong **Lịch sử Job** (kèm Modal duyệt diff, sửa tay bản vá, vá giữ định dạng XML & nút **Hoàn tác ngay**).
+- [x] Tách 4 công cụ ra menu trái và bổ sung mục **Chuẩn hóa NĐ 30 / Soát chính tả `.docx`** trong tab **Trợ lý Template** + nút nhanh **`NĐ 30 / Chính tả`** trên từng file đầu ra ở **Log & Kết quả**.
+- [x] Viết unit test `tests/test_ai_template.py` và `tests/test_docx_postprocess.py` (**41 pytest pass**).
+- [x] Pass toàn bộ: `pytest` (41 passed), `npm run build`, `cargo check`.
+- [x] **Kiểm chứng chạy thật:** Đã thử sửa lỗi thật trên bản sao `docs/9. TTr KH LCNT-Template.docx` + chạy NĐ 30 preview/apply & soát chính tả offline trên `9. TTr KH LCNT-Template.docx` (bắt đúng lỗi `'đãtiến'`, `'trình trình'`, giữ nguyên 3 bảng & hoàn tác byte-exact).
+- [x] **Phát hành Đợt 3 (`v5.10.0`):** Nâng `VERSION`, ghi `CHANGELOG.md`, tạo `git tag` và đẩy lên GitHub.
 
 ---
 
@@ -187,6 +190,12 @@ flowchart TD
 - [ ] **Bộ công cụ PDF độc lập** (gộp/tách/xoay/nén PDF nộp Mua sắm công, watermark, đóng dấu phát hành): ưu tiên thư viện không dính AGPL (`pypdf` / `pikepdf` + `Pillow`).
 - [ ] **So sánh 2 file `.docx`, gộp nhiều `.docx`, đổi tên hàng loạt & nhúng mã QR.**
 - [ ] **Tìm kiếm toàn văn cục bộ trên kho hồ sơ (`Ctrl+Shift+F`):** Nếu dùng SQLite FTS5, bắt buộc lập chỉ mục thêm cột **tiếng Việt không dấu** và chuẩn hóa bỏ dấu cả từ khóa tìm kiếm để xử lý chính xác dấu tiếng Việt.
+- [ ] **Mở rộng Làm sạch Excel — "Soát bảng trước khi nộp" & Tùy biến đọc số tiền** *(học từ `ChuanHoa_Excel.xlam` `[3Do]`)*:
+  - Bắt lỗi công thức `SUM(...)` bỏ sót dòng liền kề hoặc ô dòng `Tổng cộng` bị gõ tay bằng số cứng thay vì công thức (hữu ích cho sheet `S.DoDa` / phụ lục giá).
+  - Tùy chọn đọc số tiền bằng chữ theo phương ngữ (`ngàn`/`nghìn`, `lẻ`/`linh`, `hai mươi tư`/`bốn`, hậu tố `chẵn` hoặc `./.`).
+- [ ] **Bảo mật API cục bộ bằng Token phiên (`X-Kisor-Token`) & Tải rời gói OCR dự phòng** *(học từ `OfficePartyEngine.exe`)*:
+  - Sinh token phiên ngẫu nhiên giữa Tauri và FastAPI ngoài `_require_loopback` để chặn CSRF từ trình duyệt cùng máy.
+  - Nếu bổ sung Tesseract dự phòng cho máy chưa có WinRT OCR `vi-VN`, cho tải gói OCR rời theo nhu cầu để giữ bộ cài gọn nhẹ.
 - [ ] **Nâng cấp UX Desktop:** Cửa sổ gọn `AlwaysOnTop` / Dock cạnh Word–Excel, và tùy chọn Live Office COM để xuất PDF chuẩn font Word khi máy có cài Office.
 
 ---
@@ -199,3 +208,5 @@ flowchart TD
 | 11/12/2026 | Đợt 1 | Hoàn thành `checkpoint.py`, `excel_cleaner.py`, API, UI Desktop, 27 unit tests & kiểm chứng trên `DuLieuMuaSam.xlsx` thật | Phát hành `v5.7.0` lên GitHub |
 | 11/12/2026 | Đợt 2A | Hoàn thành `ai_vault.rs` (Windows DPAPI), `ai_client.py` (Gemini/DeepSeek/Groq/OpenAI/Ollama + đo token/chi phí), `POST /ai/test`, `POST /ai/models` & UI BYOK | Phát hành `v5.8.0` lên GitHub |
 | 15/12/2026 | Đợt 2B | Hoàn thành `ocr_offline.py` (`pypdf` + WinRT OCR UTF-8), `ai_extract.py` (PDF/Ảnh → Excel + Rà soát gói 2 lớp), `requirements.txt`, API & UI Desktop (36 pytest pass) | Phát hành `v5.9.0` lên GitHub |
+| 15/12/2026 | Đợt 3.1 | Hoàn thành `kisorlib/ai_template.py` (Chẩn đoán & vá lỗi Template `.docx` chế độ `schema_only`, xử lý split XML runs + dry-run `docxtpl` + Checkpoint Undo; Chuyển `.docx` mẫu → `<TenFile>-Template.docx`), API `/ai/template/*`, UI Desktop & `tests/test_ai_template.py` | 38 pytest + `npm run build` + `cargo check` + test trên `9. TTr KH LCNT-Template.docx` pass |
+| 16/12/2026 | Đợt 3.2 | Hoàn thành `docx_postprocess.py` & `spellcheck_data/` (tái sử dụng từ `xlvp` + kiểm tra âm tiết tiếng Việt, chuẩn hóa NĐ 30 offline + Checkpoint Undo), API `/docx/*`, UI Desktop & `tests/test_docx_postprocess.py` | Phát hành `v5.10.0` lên GitHub |

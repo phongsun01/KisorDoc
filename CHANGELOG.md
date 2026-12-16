@@ -1,5 +1,19 @@
 # Changelog
 
+## [5.10.0] - 2026-12-16
+
+### Added
+- **Trợ lý Template `.docx` & Sửa lỗi Jinja2 — Đợt 3.1 (`kisorlib/ai_template.py`, `api.py`, `desktop/`):**
+  - Chẩn đoán lỗi cú pháp `docxtpl` / Jinja2 & tên biến sai ở chế độ **`schema_only=True`** (chỉ gửi danh mục biến `Config`/`Tables` và đoạn chứa tag, không gửi dữ liệu gói thầu thật).
+  - Vá trực tiếp trên WordprocessingML (`<w:r>`/`<w:t>`, xử lý cả biến bị Word cắt run, giữ nguyên font/bảng/style) kèm khóa `expected_sha256`, dry-run `docxtpl` trước khi ghi và **Checkpoint Hoàn tác 1 click**.
+  - Chuyển file `.docx` mẫu có dữ liệu cứng → Template mới `<TenFile>-Template.docx` (chặn tuyệt đối ghi đè lên file mẫu gốc).
+- **Chuẩn hóa NĐ 30/2020 & Soát chính tả 2 lớp — Đợt 3.2 (`kisorlib/docx_postprocess.py`, `kisorlib/spellcheck_data/`):**
+  - Tái sử dụng bộ dữ liệu từ điển hành chính chuẩn (`common_typos.json`, `exceptions.json`, `office_terms.txt`) từ `xlvp` + mở rộng thuật ngữ đấu thầu (`KHLCNT`, `TBMT`, `E-HSMT`, `KQLCNT`...) và **bộ kiểm tra cấu trúc âm tiết tiếng Việt offline** (âm đầu + vần + thanh điệu).
+  - Rà soát & chuẩn hóa NĐ 30/2020/NĐ-CP offline (khổ A4, lề `2–2–3–1.5 cm`, font `Times New Roman`, Quốc hiệu – Tiêu ngữ, ngày tháng địa danh, xóa dòng trống thừa cuối file, chuyển mã `TCVN3/VNI → Unicode NFC`), kèm Checkpoint Hoàn tác 1 click.
+  - Thêm `POST /ai/template/*`, `POST /docx/nd30-preview`, `/docx/nd30-apply`, `/docx/spellcheck`, `/docx/spellcheck-exception` (`_require_loopback`).
+- **Tách 4 công cụ ra Menu trái (`desktop/src/App.tsx`):** Đưa **Làm sạch Excel**, **PDF/Ảnh → Excel**, **Trợ lý Template**, **Mua sắm công** thành các mục riêng trên thanh điều hướng bên trái.
+- **Tests (`tests/test_ai_template.py`, `tests/test_docx_postprocess.py`):** Bổ sung 5 nhóm test mới (tổng **41 pytest pass**).
+
 ## [5.9.0] - 2026-12-15
 
 ### Added

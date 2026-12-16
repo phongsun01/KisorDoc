@@ -1,10 +1,12 @@
 use crate::ai_vault;
 use crate::errors::AppError;
 use crate::kisordoc::{
-    self, AiAuditPackageApiRequest, AiExtractPreviewApiRequest, AiTestRequest,
-    ExcelCleanApplyRequest, ExcelCleanPreviewRequest, KisorGenerateRequest, KisorJobCreated,
-    KisorOption, KisorPackage, KisorProjectConfig, KisorRepeatMembersResponse, KisorTemplate,
-    MscPushExcelRequest,
+    self, AiAuditPackageApiRequest, AiExtractPreviewApiRequest, AiTemplateApplyPatchApiRequest,
+    AiTemplateConvertPreviewApiRequest, AiTemplateConvertSaveApiRequest,
+    AiTemplateDiagnoseApiRequest, AiTemplatePatchItem, AiTestRequest, DocxNd30ApplyApiRequest,
+    DocxSpellcheckApiRequest, ExcelCleanApplyRequest, ExcelCleanPreviewRequest,
+    KisorGenerateRequest, KisorJobCreated, KisorOption, KisorPackage, KisorProjectConfig,
+    KisorRepeatMembersResponse, KisorTemplate, MscPushExcelRequest,
 };
 use crate::models::{AiConfigView, AiSaveConfigPayload, AiTestConnectionPayload, AppConfig};
 use crate::state::AppState;
@@ -471,4 +473,175 @@ pub async fn ai_audit_package(
         resolved_key.as_deref(),
     )
     .await
+}
+
+#[tauri::command]
+pub async fn ai_template_diagnose(
+    option: Option<String>,
+    template_name: Option<String>,
+    template_path: Option<String>,
+    error_message: Option<String>,
+    missing_vars: Option<Vec<String>>,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, AppError> {
+    let cfg = state.get_config();
+    let provider = cfg.ai_provider.trim().to_lowercase();
+    let resolved_key = ai_vault::get_api_key(&state.vault_path(), &provider)?;
+
+    let req = AiTemplateDiagnoseApiRequest {
+        option: option.unwrap_or_default(),
+        template_name: template_name.unwrap_or_default(),
+        template_path: template_path.unwrap_or_default(),
+        error_message: error_message.unwrap_or_default(),
+        missing_vars: missing_vars.unwrap_or_default(),
+        schema_only: true,
+        provider,
+        base_url: cfg.ai_base_url,
+        model: cfg.ai_model,
+        max_file_mb: cfg.ai_max_file_mb,
+    };
+    kisordoc::ai_template_diagnose(
+        &state.http_client,
+        &cfg.kisor_api_url,
+        &req,
+        resolved_key.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn ai_template_apply_patch(
+    option: Option<String>,
+    template_name: Option<String>,
+    template_path: Option<String>,
+    patches: Vec<AiTemplatePatchItem>,
+    expected_sha256: Option<String>,
+    require_valid_syntax: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, AppError> {
+    let cfg = state.get_config();
+    let req = AiTemplateApplyPatchApiRequest {
+        option: option.unwrap_or_default(),
+        template_name: template_name.unwrap_or_default(),
+        template_path: template_path.unwrap_or_default(),
+        patches,
+        expected_sha256: expected_sha256.unwrap_or_default(),
+        require_valid_syntax: require_valid_syntax.unwrap_or(true),
+    };
+    kisordoc::ai_template_apply_patch(&state.http_client, &cfg.kisor_api_url, &req).await
+}
+
+#[tauri::command]
+pub async fn ai_template_convert_preview(
+    source_docx_path: String,
+    option: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, AppError> {
+    let cfg = state.get_config();
+    let provider = cfg.ai_provider.trim().to_lowercase();
+    let resolved_key = ai_vault::get_api_key(&state.vault_path(), &provider)?;
+
+    let req = AiTemplateConvertPreviewApiRequest {
+        source_docx_path,
+        option: option.unwrap_or_default(),
+        provider,
+        base_url: cfg.ai_base_url,
+        model: cfg.ai_model,
+        max_file_mb: cfg.ai_max_file_mb,
+    };
+    kisordoc::ai_template_convert_preview(
+        &state.http_client,
+        &cfg.kisor_api_url,
+        &req,
+        resolved_key.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn ai_template_convert_save(
+    source_docx_path: String,
+    output_docx_path: String,
+    replacements: Vec<AiTemplatePatchItem>,
+    overwrite: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, AppError> {
+    let cfg = state.get_config();
+    let req = AiTemplateConvertSaveApiRequest {
+        source_docx_path,
+        output_docx_path,
+        replacements,
+        overwrite: overwrite.unwrap_or(false),
+    };
+    kisordoc::ai_template_convert_save(&state.http_client, &cfg.kisor_api_url, &req).await
+}
+
+#[tauri::command]
+pub async fn docx_nd30_preview(
+    docx_path: String,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, AppError> {
+    let cfg = state.get_config();
+    kisordoc::docx_nd30_preview(&state.http_client, &cfg.kisor_api_url, &docx_path).await
+}
+
+#[tauri::command]
+pub async fn docx_nd30_apply(
+    docx_path: String,
+    fix_margins_a4: bool,
+    fix_font_tnr: bool,
+    clean_whitespace: bool,
+    expected_sha256: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, AppError> {
+    let cfg = state.get_config();
+    let req = DocxNd30ApplyApiRequest {
+        docx_path,
+        fix_margins_a4,
+        fix_font_tnr,
+        clean_whitespace,
+        expected_sha256: expected_sha256.unwrap_or_default(),
+    };
+    kisordoc::docx_nd30_apply(&state.http_client, &cfg.kisor_api_url, &req).await
+}
+
+#[tauri::command]
+pub async fn docx_spellcheck(
+    docx_path: String,
+    include_ai: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, AppError> {
+    let cfg = state.get_config();
+    let provider = cfg.ai_provider.trim().to_lowercase();
+    let use_ai = include_ai.unwrap_or(false);
+    let resolved_key = if use_ai {
+        ai_vault::get_api_key(&state.vault_path(), &provider)?
+    } else {
+        None
+    };
+
+    let req = DocxSpellcheckApiRequest {
+        docx_path,
+        include_ai: use_ai,
+        provider,
+        base_url: cfg.ai_base_url,
+        model: cfg.ai_model,
+        max_file_mb: cfg.ai_max_file_mb,
+    };
+    kisordoc::docx_spellcheck(
+        &state.http_client,
+        &cfg.kisor_api_url,
+        &req,
+        resolved_key.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn docx_spellcheck_exception(
+    term: String,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, AppError> {
+    let cfg = state.get_config();
+    kisordoc::docx_spellcheck_exception(&state.http_client, &cfg.kisor_api_url, &term).await
 }
