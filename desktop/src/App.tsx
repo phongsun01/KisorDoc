@@ -610,7 +610,7 @@ function App() {
 
     if (activeProv !== "ollama") {
       const confirmed = await ask(
-        `Gửi cấu trúc thẻ Jinja2 của template '${label}' tới ${provInfo?.label || activeProv} (${savedAiConfig.ai_model}) để chẩn đoán lỗi?\n\n🔒 Chế độ Schema-only: Hệ thống CHỈ gửi các đoạn văn chứa thẻ {{...}}/{%...%} và danh sách tên biến Config, KHÔNG gửi dữ liệu thật của gói thầu.`,
+        `Gửi cấu trúc thẻ Jinja2 của template '${label}' tới ${provInfo?.label || activeProv} (${savedAiConfig.ai_model}) để chẩn đoán lỗi?\n\n🔒 Phạm vi dữ liệu gửi đi: Hệ thống KHÔNG đọc dữ liệu gói thầu từ Excel; chỉ gửi danh mục tên biến Config/Tables và nguyên văn các đoạn văn trong template có chứa thẻ {{...}}/{%...%}. Nếu các đoạn văn đó có ghi cứng thông tin nhạy cảm, hãy dùng Ollama (Chạy cục bộ).`,
         { title: "Xác nhận chẩn đoán Template bằng AI", kind: "info" }
       );
       if (!confirmed) return;
@@ -820,6 +820,8 @@ function App() {
         outputDocxPath: convOutputPath.trim(),
         replacements: chosen,
         overwrite: convOverwrite,
+        expectedSourceSha256: convPreview.source_sha256 || "",
+        requireValidSyntax: true,
       });
       setConvSaveResult(res);
       addToast(

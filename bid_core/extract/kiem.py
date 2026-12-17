@@ -12,9 +12,9 @@ from pathlib import Path
 
 from .chuan_hoa import chuan_hoa
 from .goi import GoiDaParse, load_goi
-from .lo import extract_dir, load_manifest
+from .lo import compute_lo_sha256, extract_dir, load_manifest
 from .mat_hang import gan_mat_hang, ranh_gioi
-from .quote import KHONG_KHOP, verify_quote
+from .quote import KHONG_KHOP, KHOP_MO, verify_quote
 
 SCHEMA_PATH = Path(__file__).resolve().parents[1] / "references" / "hsmt_extract.schema.json"
 NGUONG_TIN_CAY = 0.8
@@ -80,6 +80,8 @@ def kiem_yeu_cau(goi: GoiDaParse, yc: dict, khoi_lo: set[str] | None = None) -> 
         goi_y = q.get("block_id_goi_y")
         ly_do.append(f"quote không khớp nguyên văn khối (điểm {q['diem_khop']})"
                      + (f"; có ở khối {goi_y}" if goi_y else ""))
+    elif q["trang_thai_quote"] == KHOP_MO:
+        ly_do.append(f"quote chỉ khớp mờ (điểm {q['diem_khop']}), cần đối chiếu nguyên văn")
     k = goi.khoi.get(yc["block_id"])
     if k is not None:
         out["tai_lieu"] = k.tai_lieu
@@ -99,6 +101,8 @@ def kiem_yeu_cau(goi: GoiDaParse, yc: dict, khoi_lo: set[str] | None = None) -> 
         t.update(r)
         if r["trang_thai_quote"] == KHONG_KHOP:
             ly_do.append(f"quote thông số '{ts['tham_so'][:40]}' không khớp")
+        elif r["trang_thai_quote"] == KHOP_MO:
+            ly_do.append(f"quote thông số '{ts['tham_so'][:40]}' chỉ khớp mờ (điểm {r['diem_khop']})")
         c = chuan_hoa(ts["toan_tu"], ts["gia_tri"], ts.get("don_vi"), ts["tham_so"])
         t["chuan_hoa"] = c
         if c["trang_thai"] == "can_tach":
@@ -131,10 +135,14 @@ def save_lo(pkg_dir: str | Path, lo_id: str, data: dict | str) -> dict:
             data = json.loads(data)
         except json.JSONDecodeError as e:
             return {"ok": False, "loi": [f"JSON hỏng: {e}"]}
+    if not isinstance(data, dict):
+        return {"ok": False, "loi": ["Kết quả lô phải là một đối tượng JSON (object)."]}
     data = dict(data)
-    data.setdefault("ma_tbmt", goi.ma_tbmt)
+    data.setdefault("ma_tbmt", goi.ma_tbmt or goi.parsed_dir.parent.name)
     data["lo"] = lo_id
     data.setdefault("phien_ban_prompt", man["phien_ban_prompt"])
+    lo_sha = lo.get("content_sha256") or compute_lo_sha256(goi, lo["block_ids"])
+    data["lo_sha256"] = lo_sha
     bo = _strip_code_fields(data)
     errs = schema_errors(data)
     if errs:
@@ -185,7 +193,9 @@ def kiem_do_phu(goi: GoiDaParse, yeu_cau: list[dict], khong_phai: set[str], da_d
     for bid in khoi_da_giao:
         if bid in phu:
             continue
-        k = goi.khoi[bid]
+        k = goi.khoi.get(bid)
+        if k is None:
+            continue
         muc = "cao" if bid in tskt else _la_ung_vien(k.van_ban)
         if muc is None:
             continue
@@ -231,13 +241,44 @@ def gop_ket_qua(pkg_dir: str | Path) -> dict:
     khoi_da_giao: set[str] = set()
     thieu_lo: list[str] = []
     models: set[str] = set()
-    for lo in man["lo"]:
+    for lo in man.get("lo", []):
+        missing_bids = [b for b in lo.get("block_ids", []) if b not in goi.khoi]
+        if missing_bids:
+            raise ValueError(
+                f"Danh sách lô trong manifest.json không khớp với bản parse hiện tại (lô '{lo['id']}' có khối "
+                f"{missing_bids[0]} không còn tồn tại). Vui lòng chạy lại bước Chia lô (/hsmt/prepare)."
+            )
         p = ed / "llm" / f"{lo['id']}.json"
         khoi_da_giao.update(lo["block_ids"])
         if not p.exists():
             thieu_lo.append(lo["id"])
             continue
-        data = json.loads(p.read_text(encoding="utf-8"))
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(
+                f"File kết quả lô '{lo['id']}' bị hỏng JSON ({exc}). Vui lòng chạy trích xuất lại lô '{lo['id']}'."
+            ) from exc
+        if not isinstance(data, dict) or not isinstance(data.get("yeu_cau"), list):
+            raise ValueError(
+                f"File kết quả lô '{lo['id']}' thiếu trường bắt buộc `yeu_cau` hoặc lệch phiên bản. "
+                f"Vui lòng chạy trích xuất lại lô '{lo['id']}'."
+            )
+        check_copy = json.loads(json.dumps(data))
+        _strip_code_fields(check_copy)
+        errs = schema_errors(check_copy)
+        if errs:
+            raise ValueError(
+                f"File kết quả lô '{lo['id']}' không hợp lệ theo schema ({errs[0]}). "
+                f"Vui lòng chạy trích xuất lại lô '{lo['id']}'."
+            )
+        expected_sha = lo.get("content_sha256")
+        actual_sha = data.get("lo_sha256")
+        if expected_sha and actual_sha != expected_sha:
+            raise ValueError(
+                f"Nội dung lô '{lo['id']}' đã thay đổi sau lần trích trước. "
+                f"Vui lòng chạy lại Chia lô (/hsmt/prepare) và trích xuất lại lô '{lo['id']}'."
+            )
         if data.get("model"):
             models.add(data["model"])
         khoi_lo = set(lo["block_ids"])

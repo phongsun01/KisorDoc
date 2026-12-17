@@ -38,7 +38,7 @@ from docxtpl import DocxTemplate
 from lxml import etree
 
 from .ai_client import call_ai, validate_ai_file_limits
-from .ai_extract import _extract_json_object
+from .ai_extract import _extract_json_object, validate_safe_user_file_path
 from .checkpoint import (
     _check_writable,
     _sha256_file,
@@ -56,6 +56,7 @@ from .text_migrator import (
     _TARGET_XML_PATTERNS,
     _apply_replacement,
     _forbidden_spans,
+    _is_inside_mc_fallback,
     _overlaps,
     _reconstruct,
 )
@@ -85,6 +86,27 @@ SUPPORTED_KISOR_FILTERS = [
 _TAG_MARKER_RE = re.compile(r"(\{\{|\}\}|\{%|%\}|<<|>>)")
 
 
+def ensure_valid_docx_file(docx_path: str | Path) -> Path:
+    """
+    Xác thực đường dẫn tệp .docx an toàn và đúng định dạng gói OpenXML hợp lệ.
+    Ném FileNotFoundError (404) nếu không tồn tại, hoặc ValueError (400) thân thiện nếu file hỏng / không phải .docx thật.
+    """
+    p = validate_safe_user_file_path(docx_path, {".docx"})
+    if not zipfile.is_zipfile(p):
+        raise ValueError(f"Tệp '{p.name}' không phải file Word (.docx) hợp lệ hoặc đã bị hỏng cấu trúc ZIP.")
+    try:
+        with zipfile.ZipFile(p, "r") as zf:
+            names = set(zf.namelist())
+            if "word/document.xml" not in names:
+                raise ValueError(f"Tệp '{p.name}' thiếu thành phần 'word/document.xml' của tài liệu Word (.docx).")
+            etree.fromstring(zf.read("word/document.xml"))
+    except ValueError:
+        raise
+    except (zipfile.BadZipFile, etree.XMLSyntaxError, OSError) as exc:
+        raise ValueError(f"Tệp Word '{p.name}' bị hỏng không thể đọc ({exc}).") from exc
+    return p
+
+
 def _is_target_word_xml(zip_member: str) -> bool:
     norm = zip_member.replace("\\", "/")
     if not (norm.startswith("word/") and norm.endswith(".xml")):
@@ -95,23 +117,32 @@ def _is_target_word_xml(zip_member: str) -> bool:
 
 def extract_docx_paragraphs(docx_path: Path) -> List[Dict[str, str]]:
     """
-    Trích xuất toàn bộ các đoạn văn (<w:p>, bao gồm cả trong ô bảng, header, footer)
+    Trích xuất toàn bộ các đoạn văn (<w:p>, bao gồm cả trong ô bảng, header, footer, bỏ qua nhánh mc:Fallback trùng lặp)
     đã ghép nối lại qua các <w:t> bị Word cắt run.
     """
+    p = ensure_valid_docx_file(docx_path)
     paragraphs: List[Dict[str, str]] = []
-    with zipfile.ZipFile(docx_path, "r") as zin:
+    with zipfile.ZipFile(p, "r") as zin:
         for member in zin.namelist():
             if not _is_target_word_xml(member):
                 continue
-            root = etree.fromstring(zin.read(member))
+            try:
+                root = etree.fromstring(zin.read(member))
+            except etree.XMLSyntaxError as exc:
+                raise ValueError(f"Thành phần XML '{member}' trong '{p.name}' bị hỏng: {exc}") from exc
             loc_name = Path(member).stem
-            for idx, p_node in enumerate(root.xpath("//w:p", namespaces=NAMESPACES), start=1):
+            p_counter = 0
+            for p_node in root.xpath("//w:p", namespaces=NAMESPACES):
+                if _is_inside_mc_fallback(p_node):
+                    continue
+                p_counter += 1
                 full_text, _ = _reconstruct(p_node)
-                if full_text and full_text.strip():
+                clean_text = full_text.replace("\ufffc", "")
+                if clean_text and clean_text.strip():
                     paragraphs.append(
                         {
-                            "location": f"{loc_name}#P{idx}",
-                            "text": full_text,
+                            "location": f"{loc_name}#P{p_counter}",
+                            "text": clean_text,
                         }
                     )
     return paragraphs
@@ -168,6 +199,7 @@ def _replace_across_docx_xml(
                 root = etree.fromstring(raw_bytes)
                 xml_changed = False
                 for p_node in root.xpath("//w:p", namespaces=NAMESPACES):
+                    is_fallback_dup = _is_inside_mc_fallback(p_node)
                     full_text, offset_map = _reconstruct(p_node)
                     if not full_text or not offset_map:
                         continue
@@ -189,8 +221,11 @@ def _replace_across_docx_xml(
                                 continue
                             _, start_off, start_t = offset_map[si]
                             _, end_off, end_t = offset_map[ei - 1]
+                            if start_t is None or end_t is None:
+                                continue
                             _apply_replacement(p_node, start_t, start_off, end_t, end_off, old_s, new_s)
-                            total_applied += 1
+                            if not is_fallback_dup:
+                                total_applied += 1
                             did_replace_in_p = True
                             xml_changed = True
 
@@ -297,12 +332,9 @@ def resolve_template_docx_path(
     template_name: str = "",
     template_path: str = "",
 ) -> Path:
-    """Xác định đường dẫn file .docx template hợp lệ."""
+    """Xác định đường dẫn file .docx template hợp lệ (từ chối khi trùng tên ở nhiều thư mục con)."""
     if template_path and template_path.strip():
-        p = Path(template_path.strip()).resolve()
-        if not p.is_file() or p.suffix.lower() != ".docx":
-            raise FileNotFoundError(f"Không tìm thấy file template .docx: {p.name}")
-        return p
+        return ensure_valid_docx_file(template_path.strip())
 
     if not template_name.strip():
         raise ValueError("Cần cung cấp tên template hoặc đường dẫn file .docx.")
@@ -313,13 +345,21 @@ def resolve_template_docx_path(
 
     found = _find_template_file(cfg.template_path, option or "", t_name)
     if found and found.is_file():
-        return found.resolve()
+        return ensure_valid_docx_file(found)
 
-    # Tìm dự phòng trong các thư mục con của TEMPLATE_FOLDER
+    # Tìm dự phòng trong các thư mục con của TEMPLATE_FOLDER (nếu có > 1 kết quả phải báo rõ, không lấy bừa file đầu)
     if cfg.template_path.is_dir():
-        matches = list(cfg.template_path.rglob(f"{t_name}.docx"))
-        if matches:
-            return matches[0].resolve()
+        matches = sorted({m.resolve() for m in cfg.template_path.rglob(f"{t_name}.docx") if m.is_file()})
+        if len(matches) == 1:
+            return ensure_valid_docx_file(matches[0])
+        if len(matches) > 1:
+            rel_list = ", ".join(
+                m.relative_to(cfg.template_path).as_posix() for m in matches[:5]
+            )
+            raise ValueError(
+                f"Có {len(matches)} file template trùng tên '{t_name}.docx' trong các thư mục khác nhau ({rel_list}). "
+                "Vui lòng chọn đúng Quy trình (option) hoặc chỉ định đường dẫn đầy đủ để tránh vá nhầm file."
+            )
 
     raise FileNotFoundError(
         f"Không tìm thấy file template '{template_name}' trong thư mục '{cfg.template_path}'."
@@ -347,7 +387,10 @@ def diagnose_template_error(
     """
     Phân tích lỗi cú pháp Jinja2 / docxtpl hoặc biến placeholder viết sai tên trong file .docx
     và trả về giải thích + danh sách bản vá { patch_id, old_text, new_text, reason, occurrences }.
-    Mặc định schema_only=True: chỉ gửi cấu trúc biến & các câu chứa tag Jinja, KHÔNG gửi dữ liệu thật.
+    - schema_only=True (mặc định): không đọc dữ liệu gói thầu từ Excel; chỉ gửi danh mục tên biến Config/Tables
+      và nguyên văn các đoạn văn có chứa thẻ Jinja2/placeholder ({{...}}, {%...%}, <<...>>).
+    - schema_only=False: vẫn không đọc dữ liệu gói thầu từ Excel, nhưng gửi kèm toàn bộ các đoạn văn của template
+      để tìm thêm ngữ cảnh ngoài các đoạn đã gắn tag.
     """
     tpl_file = resolve_template_docx_path(cfg, option, template_name, template_path)
     validate_ai_file_limits(tpl_file, max_file_mb=max_file_mb)
@@ -356,10 +399,24 @@ def diagnose_template_error(
     verify_info = dry_run_verify_template(tpl_file)
     all_paras = extract_docx_paragraphs(tpl_file)
     tagged_paras = [p for p in all_paras if _TAG_MARKER_RE.search(p["text"])]
+    selected_paras = tagged_paras if schema_only else all_paras
 
     schema = get_template_schema_for_option(cfg, option)
     valid_var_lines = [f"- {v['var']} ({v['meaning']})" for v in schema["variables"]]
     table_var_lines = [f"- {{{{{tv}}}}} (Bảng tự động từ sheet Tables)" for tv in schema["table_placeholders"]]
+
+    max_diag_paras = 180
+    max_diag_vars = 220
+    warnings: List[str] = []
+    truncated = len(selected_paras) > max_diag_paras or len(valid_var_lines) > max_diag_vars
+    if len(selected_paras) > max_diag_paras:
+        warnings.append(
+            f"Template có {len(selected_paras)} đoạn cần xét; chỉ gửi {max_diag_paras} đoạn đầu tiên tới AI."
+        )
+    if len(valid_var_lines) > max_diag_vars:
+        warnings.append(
+            f"Danh mục Config có {len(valid_var_lines)} biến; chỉ gửi {max_diag_vars} biến đầu tiên tới AI."
+        )
 
     combined_err_context: List[str] = []
     if not verify_info["syntax_ok"] and verify_info["syntax_error"]:
@@ -384,8 +441,13 @@ def diagnose_template_error(
             f"Các biến trong template không khớp danh mục Config/Tables: {', '.join(unmatched_in_doc)}"
         )
 
+    para_section_label = (
+        f"CÁC ĐOẠN VĂN CÓ CHỨA TAG TRONG TEMPLATE '{tpl_file.name}'"
+        if schema_only
+        else f"CÁC ĐOẠN VĂN TRONG TEMPLATE '{tpl_file.name}'"
+    )
     para_dump = "\n".join(
-        f"[{p['location']}] {p['text']}" for p in tagged_paras[:180]
+        f"[{p['location']}] {p['text']}" for p in selected_paras[:max_diag_paras]
     ) or "(Không tìm thấy đoạn văn nào chứa dấu {{, {%, << trong template)"
 
     system_prompt = (
@@ -405,13 +467,13 @@ BỘ LỌC JINJA2 HỢP LỆ CỦA KISORDOC:
 {", ".join(schema["filters"])}
 (Lưu ý docxtpl: thẻ điều kiện/vòng lặp đứng riêng 1 dòng đoạn văn thường dùng '{{%p if ... %}} ... {{%p endif %}}', trên dòng bảng dùng '{{%tr for ... %}} ... {{%tr endfor %}}'.)
 
-DANH SÁCH BIẾN HỢP LỆ TRONG CONFIG ({len(valid_var_lines)} biến, chế độ schema_only={schema_only}):
-{chr(10).join(valid_var_lines[:220])}
+DANH SÁCH BIẾN HỢP LỆ TRONG CONFIG ({len(valid_var_lines)} biến, chế độ schema_only={bool(schema_only)}):
+{chr(10).join(valid_var_lines[:max_diag_vars])}
 
 DANH SÁCH PLACEHOLDER BẢNG (TABLES):
 {chr(10).join(table_var_lines) if table_var_lines else "(Không có)"}
 
-CÁC ĐOẠN VĂN CÓ CHỨA TAG TRONG TEMPLATE '{tpl_file.name}':
+{para_section_label}:
 {para_dump}
 
 QUY TẮC TẠO BẢN VÁ (PATCHES):
@@ -484,7 +546,9 @@ QUY TẮC TẠO BẢN VÁ (PATCHES):
         "template_file": tpl_file.name,
         "template_path": str(tpl_file),
         "file_sha256": file_sha256,
-        "schema_only": True,
+        "schema_only": bool(schema_only),
+        "truncated": truncated,
+        "warnings": warnings,
         "current_syntax_ok": verify_info["syntax_ok"],
         "current_syntax_error": verify_info["syntax_error"],
         "tagged_paragraphs_count": len(tagged_paras),
@@ -571,7 +635,10 @@ def apply_template_patches(
             delete_checkpoint(cp_id, cfg.checkpoint_path)
             raise
 
-        record_post_write(cp_id, cfg.checkpoint_path)
+        try:
+            record_post_write(cp_id, cfg.checkpoint_path)
+        except Exception:
+            pass
 
     return {
         "ok": True,
@@ -626,9 +693,8 @@ def convert_docx_to_template_preview(
     Đọc nội dung file .docx mẫu có sẵn dữ liệu cứng, đối chiếu với danh sách biến Config/Tables
     của KisorDoc để đề xuất bảng thay thế 'giá trị cứng -> {{Biến_KisorDoc}}'.
     """
-    src = Path(source_docx_path).resolve()
-    if not src.is_file() or src.suffix.lower() != ".docx":
-        raise ValueError("Vui lòng chọn một tệp Word định dạng .docx hợp lệ.")
+    src = ensure_valid_docx_file(source_docx_path)
+    source_sha256 = _sha256_file(src)
 
     validate_ai_file_limits(src, max_file_mb=max_file_mb)
     paragraphs = extract_docx_paragraphs(src)
@@ -639,7 +705,25 @@ def convert_docx_to_template_preview(
     valid_var_lines = [f"- {v['var']}: {v['meaning']}" for v in schema["variables"]]
     table_var_lines = [f"- {{{{{tv}}}}}: Bảng dữ liệu tự động" for tv in schema["table_placeholders"]]
 
-    doc_lines = "\n".join(f"[{p['location']}] {p['text']}" for p in paragraphs[:220])
+    max_conv_paras = 220
+    max_conv_chars = 42000
+    max_conv_vars = 220
+    doc_lines = "\n".join(f"[{p['location']}] {p['text']}" for p in paragraphs[:max_conv_paras])
+    warnings: List[str] = []
+    truncated = (
+        len(paragraphs) > max_conv_paras
+        or len(doc_lines) > max_conv_chars
+        or len(valid_var_lines) > max_conv_vars
+    )
+    if len(paragraphs) > max_conv_paras or len(doc_lines) > max_conv_chars:
+        warnings.append(
+            f"Tài liệu mẫu dài ({len(paragraphs)} đoạn); chỉ phân tích {min(len(paragraphs), max_conv_paras)} đoạn đầu "
+            f"(tối đa {max_conv_chars:,} ký tự)."
+        )
+    if len(valid_var_lines) > max_conv_vars:
+        warnings.append(
+            f"Danh mục Config có {len(valid_var_lines)} biến; chỉ gửi {max_conv_vars} biến đầu tiên tới AI."
+        )
 
     system_prompt = (
         "Bạn là chuyên gia thiết kế Template Word docxtpl / Jinja2 cho phần mềm KisorDoc. "
@@ -743,8 +827,11 @@ QUY TẮC BẮT BUỘC:
         "ok": True,
         "source_file": src.name,
         "source_path": str(src),
+        "source_sha256": source_sha256,
         "suggested_output_path": str(suggested_out),
         "option": option,
+        "truncated": truncated,
+        "warnings": warnings,
         "summary": str(parsed.get("summary") or f"Nhận diện được {len(items)} vị trí có thể chuyển thành biến.").strip(),
         "items": items,
         "usage": ai_res.to_dict(),
@@ -757,14 +844,21 @@ def convert_docx_to_template_save(
     output_docx_path: str | Path,
     replacements: Sequence[Dict[str, str]],
     overwrite: bool = False,
+    expected_source_sha256: str = "",
+    require_valid_syntax: bool = True,
 ) -> Dict[str, Any]:
     """
     Xuất tệp Template .docx MỚI từ tệp .docx gốc và danh sách các mục người dùng đã tick chọn.
-    Tuyệt đối KHÔNG cho phép ghi đè lên chính tệp gốc source_docx_path.
+    - Tuyệt đối KHÔNG cho phép ghi đè lên chính tệp gốc source_docx_path.
+    - Kiểm tra khóa expected_source_sha256 của tệp mẫu gốc (nếu được truyền).
+    - Từ chối ghi khi số vị trí thay thế bằng 0 hoặc khi template mới bị lỗi cú pháp Jinja2.
     """
-    src = Path(source_docx_path).resolve()
-    if not src.is_file() or src.suffix.lower() != ".docx":
-        raise FileNotFoundError(f"Không tìm thấy tệp Word nguồn: {src.name}")
+    src = ensure_valid_docx_file(source_docx_path)
+    if expected_source_sha256 and _sha256_file(src) != expected_source_sha256:
+        raise ValueError(
+            f"Tệp mẫu gốc '{src.name}' đã bị thay đổi trên đĩa sau khi xem trước. "
+            "Vui lòng chạy phân tích lại để tránh lệch vị trí biến!"
+        )
 
     out_str = str(output_docx_path or "").strip()
     if not out_str:
@@ -787,9 +881,9 @@ def convert_docx_to_template_save(
 
     pairs: List[Tuple[str, str]] = []
     for item in replacements or []:
-        old_t = str(item.get("old_text") or "").strip()
-        new_t = str(item.get("new_text") or "").strip()
-        if old_t and new_t and old_t != new_t:
+        old_t = str(item.get("old_text") or "")
+        new_t = str(item.get("new_text") if item.get("new_text") is not None else "")
+        if old_t.strip() and new_t.strip() and old_t != new_t:
             pairs.append((old_t, new_t))
 
     if not pairs:
@@ -807,7 +901,17 @@ def convert_docx_to_template_save(
             replacements=pairs,
             protect_existing_jinja=True,
         )
+        if total_rep == 0:
+            raise ValueError(
+                "Không tìm thấy đoạn văn bản nào khớp với các mục thay thế đã chọn trong tệp mẫu gốc. "
+                "Đã hủy lưu để không tạo bản sao chưa biến hóa."
+            )
         dry_check = dry_run_verify_template(staged)
+        if require_valid_syntax and not dry_check["syntax_ok"]:
+            raise ValueError(
+                f"Template mới sinh ra có lỗi cú pháp Jinja2 ({dry_check['syntax_error']}). "
+                "Vui lòng kiểm tra lại cú pháp các placeholder trước khi lưu!"
+            )
 
         # Nếu ghi đè lên 1 file template cũ đã có, chụp Checkpoint trước
         cp_id: Optional[str] = None
@@ -831,7 +935,10 @@ def convert_docx_to_template_save(
             raise
 
         if cp_id:
-            record_post_write(cp_id, cfg.checkpoint_path)
+            try:
+                record_post_write(cp_id, cfg.checkpoint_path)
+            except Exception:
+                pass
 
     return {
         "ok": True,

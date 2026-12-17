@@ -90,28 +90,43 @@ def detect_markers(pages: list[str]) -> dict[str, int | None]:
     return markers
 
 
-def detect_sections(pages: list[str]) -> dict[str, tuple[int, int]]:
-    """Khoảng trang 0-based, gồm cả hai đầu, của các phần biến đổi."""
+def detect_sections_with_warnings(pages: list[str]) -> tuple[dict[str, tuple[int, int]], list[str]]:
+    """Khoảng trang 0-based (gồm cả hai đầu) của các phần biến đổi, kèm cảnh báo khi mốc chương ngược thứ tự."""
     n = len(pages)
     m = detect_markers(pages)
-    s: dict[str, tuple[int, int]] = {}
+    raw_ranges: list[tuple[str, int, int]] = []
     if m["c2_start"] is not None and m["c3_start"] is not None:
-        s["chuong_2_ebdl"] = (m["c2_start"], m["c3_start"] - 1)
+        raw_ranges.append(("chuong_2_ebdl", m["c2_start"], m["c3_start"] - 1))
     if m["c3_m2_start"] is not None and m["c3_m3_start"] is not None:
-        s["chuong_3_muc_2"] = (m["c3_m2_start"], m["c3_m3_start"] - 1)
+        raw_ranges.append(("chuong_3_muc_2", m["c3_m2_start"], m["c3_m3_start"] - 1))
     if m["c3_m3_start"] is not None and m["c4_start"] is not None:
-        s["chuong_3_muc_3_4_stub"] = (m["c3_m3_start"], m["c4_start"] - 1)
+        raw_ranges.append(("chuong_3_muc_3_4_stub", m["c3_m3_start"], m["c4_start"] - 1))
     if m["c4_start"] is not None and m["c4_m02_start"] is not None:
-        s["chuong_4_mau_01"] = (m["c4_start"], m["c4_m02_start"] - 1)
-    if m["m04a_page"] is not None:
-        s["mau_04a"] = (m["m04a_page"], min(m["m04a_page"] + 2, n - 1))
-    if m["c7_start"] is not None:
+        raw_ranges.append(("chuong_4_mau_01", m["c4_start"], m["c4_m02_start"] - 1))
+    if m["m04a_page"] is not None and n > 0:
+        raw_ranges.append(("mau_04a", m["m04a_page"], min(m["m04a_page"] + 2, n - 1)))
+    if m["c7_start"] is not None and n > 0:
         end = (m["p4_start"] - 1) if m["p4_start"] is not None else (n - 1)
-        s["chuong_7_edkct"] = (m["c7_start"], end)
-    if m["p3b_c7_start"] is not None:
-        end = (m["p4_start"] - 1) if m["p4_start"] else (n - 1)
-        s["phan_3b_ttk"] = (m["p3b_c7_start"], end)
-    return s
+        raw_ranges.append(("chuong_7_edkct", m["c7_start"], end))
+    if m["p3b_c7_start"] is not None and n > 0:
+        end = (m["p4_start"] - 1) if m["p4_start"] is not None else (n - 1)
+        raw_ranges.append(("phan_3b_ttk", m["p3b_c7_start"], end))
+
+    s: dict[str, tuple[int, int]] = {}
+    warns: list[str] = []
+    for name, start, end in raw_ranges:
+        if start > end:
+            warns.append(
+                f"Mốc trang phần `{name}` bị ngược thứ tự (trang {start + 1} > {end + 1}): đã loại bỏ khoảng rỗng, cần kiểm tra tay."
+            )
+            continue
+        s[name] = (start, end)
+    return s, warns
+
+
+def detect_sections(pages: list[str]) -> dict[str, tuple[int, int]]:
+    """Khoảng trang 0-based, gồm cả hai đầu, của các phần biến đổi (chỉ giữ khoảng trang hợp lệ đầu <= cuối)."""
+    return detect_sections_with_warnings(pages)[0]
 
 
 # Phần webform thuộc chunk nào

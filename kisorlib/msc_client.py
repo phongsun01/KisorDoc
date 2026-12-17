@@ -19,6 +19,39 @@ import openpyxl
 
 from .checkpoint import create_checkpoint, delete_checkpoint, record_post_write
 from .config import AppConfig
+from .excel_cleaner import PROTECTED_SYSTEM_SHEETS
+
+_FORMULA_DANGER_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def is_protected_system_sheet(cfg: AppConfig, sheet_name: str) -> bool:
+    """Kiểm tra sheet có phải sheet cấu hình hệ thống (Config, Options, Workflow, S.*...) cần chặn ghi dữ liệu gói thầu."""
+    s = (sheet_name or "").strip()
+    if not s:
+        return True
+    s_low = s.lower()
+    exc_prefix = (cfg.ExceptionSheet or "S.").strip().lower()
+    if exc_prefix and s_low.startswith(exc_prefix):
+        return True
+    configured_sys = {
+        (getattr(cfg, "ConfigSheet", "") or "Config").strip().lower(),
+        (getattr(cfg, "OptionSheet", "") or "Options").strip().lower(),
+        (getattr(cfg, "WorkflowSheet", "") or "Workflow").strip().lower(),
+    }
+    return s_low in PROTECTED_SYSTEM_SHEETS or s_low in configured_sys
+
+
+def _write_cell_safe(ws, row_idx: int, col_idx: int, val: Any) -> None:
+    """Ghi giá trị vào ô Excel và khóa chuỗi bắt đầu bằng =, +, -, @, tab, CR để chống Formula Injection."""
+    cell = ws.cell(row=row_idx, column=col_idx)
+    if isinstance(val, str):
+        stripped = val.lstrip(" ")
+        if val.startswith(_FORMULA_DANGER_PREFIXES) or stripped.startswith(_FORMULA_DANGER_PREFIXES):
+            cell.value = val
+            cell.data_type = "s"
+            cell.quotePrefix = True
+            return
+    cell.value = val
 
 MSC_BASE = "https://muasamcong.mof.gov.vn"
 MSC_HOME = f"{MSC_BASE}/web/guest/contractor-selection"
@@ -340,7 +373,7 @@ def list_excel_targets(cfg: AppConfig) -> List[Dict[str, Any]]:
             wb = openpyxl.load_workbook(xlsx_file, read_only=True, data_only=True)
             sheets: List[Dict[str, Any]] = []
             for sname in wb.sheetnames:
-                if sname.strip().startswith(exc_prefix):
+                if is_protected_system_sheet(cfg, sname):
                     continue
                 ws = wb[sname]
                 headers: List[str] = []
@@ -371,6 +404,10 @@ def write_msc_to_excel(
     clean_name = Path(filename).name
     if clean_name != filename or ".." in filename:
         raise ValueError("Tên file Excel không hợp lệ.")
+    if is_protected_system_sheet(cfg, sheet_name):
+        raise ValueError(
+            f"Không được phép ghi dữ liệu gói thầu vào sheet cấu hình hệ thống '{sheet_name}'."
+        )
     target_path = cfg.data_path / clean_name
     if not target_path.is_file():
         raise FileNotFoundError(f"Không tìm thấy file Excel: {clean_name}")
@@ -383,6 +420,17 @@ def write_msc_to_excel(
     if sheet_name not in wb.sheetnames:
         wb.close()
         raise ValueError(f"Không tìm thấy sheet '{sheet_name}' trong '{clean_name}'.")
+
+    warnings: List[str] = []
+    has_rich_objects = any(
+        bool(getattr(s, "_charts", None) or getattr(s, "_images", None) or getattr(s, "_pivots", None))
+        for s in wb.worksheets
+    )
+    if has_rich_objects:
+        warnings.append(
+            f"Workbook '{clean_name}' có chứa biểu đồ, hình ảnh hoặc PivotTable; lưu qua openpyxl có thể làm thay đổi đối tượng đồ họa. "
+            "Bản gốc đã được lưu trong Checkpoint để Hoàn tác 1 click nếu cần."
+        )
 
     ws = wb[sheet_name]
     col_map: Dict[str, int] = {}
@@ -415,11 +463,18 @@ def write_msc_to_excel(
                 action = "updated"
                 break
 
+    scan_max_col = max(ws.max_column, max(col_map.values(), default=1))
     if target_row is None:
-        # Tìm dòng trống cuối cùng (tránh các dòng format sẵn nhưng rỗng hoàn toàn)
+        # Quét tới toàn bộ ws.max_column để không bao giờ ghi đè dòng có dữ liệu khi header khuyết ô ở giữa hoặc có cột phụ phía sau
         last_non_empty = 1
         for r_idx in range(2, ws.max_row + 1):
-            if any(ws.cell(row=r_idx, column=c).value not in (None, "") for c in range(1, len(col_map) + 1)):
+            row_has_data = False
+            for c in range(1, scan_max_col + 1):
+                cv = ws.cell(row=r_idx, column=c).value
+                if cv is not None and not (isinstance(cv, str) and cv.strip() == ""):
+                    row_has_data = True
+                    break
+            if row_has_data:
                 last_non_empty = r_idx
         target_row = last_non_empty + 1
 
@@ -436,13 +491,31 @@ def write_msc_to_excel(
             ws.cell(row=target_row, column=tt_col, value=max_tt + 1)
 
     written_columns: List[str] = []
+    written_col_indices: set[int] = set()
     for k, v in fields.items():
         if v is None or (isinstance(v, str) and v.strip() == ""):
             continue
         c_idx = col_map.get(k) or col_map_lower.get(k.lower())
         if c_idx is not None:
-            ws.cell(row=target_row, column=c_idx, value=v)
+            _write_cell_safe(ws, target_row, c_idx, v)
             written_columns.append(k)
+            written_col_indices.add(c_idx)
+
+    if action == "updated":
+        retained_cols: List[str] = []
+        for h_name, c_idx in col_map.items():
+            if h_name == "TT" or c_idx in written_col_indices:
+                continue
+            existing_v = ws.cell(row=target_row, column=c_idx).value
+            if existing_v is not None and str(existing_v).strip() != "":
+                retained_cols.append(h_name)
+        if retained_cols:
+            preview_retained = ", ".join(retained_cols[:8]) + (
+                f" (+{len(retained_cols) - 8} cột khác)" if len(retained_cols) > 8 else ""
+            )
+            warnings.append(
+                f"Chế độ cập nhật giữ nguyên dữ liệu cũ ở {len(retained_cols)} cột không có trong bản trích xuất mới ({preview_retained})."
+            )
 
     cp_meta = create_checkpoint(
         paths=[target_path],
@@ -461,7 +534,10 @@ def write_msc_to_excel(
         delete_checkpoint(cp_id, cfg.checkpoint_path)
         raise
     wb.close()
-    record_post_write(cp_id, cfg.checkpoint_path)
+    try:
+        record_post_write(cp_id, cfg.checkpoint_path)
+    except Exception:
+        pass
 
     return {
         "ok": True,
@@ -470,5 +546,6 @@ def write_msc_to_excel(
         "sheet": sheet_name,
         "row_index": target_row,
         "written_columns": written_columns,
+        "warnings": warnings,
         "checkpoint_id": cp_id,
     }

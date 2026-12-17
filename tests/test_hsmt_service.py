@@ -1003,3 +1003,404 @@ def test_hsmt_excel_preview_push_and_checkpoint_undo(tmp_path):
     undo_res = restore_checkpoint(push_res["checkpoint_id"], cfg.checkpoint_path)
     assert undo_res["ok"] is True
     assert xlsx_file.read_bytes() == original_bytes
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Giai đoạn 5: Regression & Unit Tests cho toàn bộ lỗi A1-A3, D1-D15
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+def test_a1_a3_rerun_check_preserves_user_filled_columns_and_blocks_formula_injection(tmp_path):
+    """A1 + A3: Chạy lại Tổng hợp (/hsmt/check) giữ nguyên toàn bộ cột người dùng đã điền ở cả 4 sheet + tạo .prev.xlsx + chặn Formula Injection."""
+    pkg_dir = _build_full_ehsmt_package(tmp_path / "IB2600889900")
+    parse_hsmt_package(pkg_dir, ocr_fallback=False)
+    prepare_hsmt_batches(pkg_dir)
+
+    goi = load_goi(pkg_dir)
+    manifest = json.loads((pkg_dir / "_parsed" / "extract" / "manifest.json").read_text(encoding="utf-8"))
+    tskt_lo = next(x for x in manifest["lo"] if x["chunk"] == "05_chuong_v_tskt")
+    bid = next(b for b in tskt_lo["block_ids"] if "32 kW" in goi.khoi[b].van_ban)
+    quote = goi.khoi[bid].van_ban
+
+    # Cố tình đưa chuỗi bắt đầu bằng '=HYPERLINK(...)' và '@SUM(...)' vào noi_dung/gia_tri để kiểm tra chống Formula Injection (A3)
+    payload_lo = {
+        "khoi_da_doc": tskt_lo["block_ids"],
+        "yeu_cau": [
+            {
+                "block_id": bid,
+                "quote": quote,
+                "noi_dung": '=HYPERLINK("http://evil.example","Click")',
+                "nhom": "ky_thuat",
+                "loai": "ky_thuat_cot_loi",
+                "phan_lo": "PP2600507468",
+                "hinh_thuc_nop": "khong_nop",
+                "tang_checklist": "A_truoc_dong_thau",
+                "do_tin_cay": 0.65,  # < 0.8 -> vào cả Can_xem và Can_xem_lai để kiểm tra giữ quyết định!
+                "thong_so": [
+                    {
+                        "tham_so": "@SUM(1,2) Công suất tối đa",
+                        "toan_tu": ">=",
+                        "gia_tri": "=cmd|' /C calc'!A0",
+                        "don_vi": "kW",
+                        "quote": quote,
+                        "nhom_yc": "ky_thuat",
+                    }
+                ],
+            }
+        ],
+        "co_phap_ly": [],
+    }
+    assert save_lo(pkg_dir, tskt_lo["id"], payload_lo)["ok"] is True
+
+    r1 = client.post("/hsmt/check", json={"pkg_dir": str(pkg_dir)})
+    assert r1.status_code == 200
+    xlsx_p = Path(r1.json()["files"]["tskt_xlsx"])
+
+    # A3: Tuyệt đối KHÔNG có bất kỳ thẻ công thức <f> nào trong toàn bộ các worksheet XML của TSKT_SO_SANH.xlsx!
+    with zipfile.ZipFile(xlsx_p, "r") as zf:
+        for member in zf.namelist():
+            if member.startswith("xl/worksheets/sheet") and member.endswith(".xml"):
+                xml_txt = zf.read(member).decode("utf-8")
+                assert "<f>" not in xml_txt and "<f " not in xml_txt
+
+    # Giả lập người dùng mở Excel điền:
+    # - Quyết định ở Can_xem (cột I = col 9, dòng 4)
+    # - Phụ trách, Trạng thái, Hạn ở Checklist_NopThau (cột G, H, I = col 7, 8, 9, dòng 2)
+    # - Đề xuất chào thầu & Đánh giá ở TSKT_SoSanh (cột L, M = col 12, 13, dòng 2)
+    # - Quyết định ở Can_xem_lai (cột H = col 8, dòng 2)
+    wb_edit = openpyxl.load_workbook(xlsx_p)
+    wb_edit["Can_xem"].cell(row=4, column=9, value="Đúng: đã đối chiếu")
+    wb_edit["Checklist_NopThau"].cell(row=2, column=7, value="Nguyễn Văn A")
+    wb_edit["Checklist_NopThau"].cell(row=2, column=8, value="[x] Đã chuẩn bị")
+    wb_edit["Checklist_NopThau"].cell(row=2, column=9, value="20/12/2026")
+    wb_edit["TSKT_SoSanh"].cell(row=2, column=12, value="Siemens Mobilett Elara Max - 35 kW (Trang 12 Catalô)")
+    wb_edit["TSKT_SoSanh"].cell(row=2, column=13, value="Đạt")
+    wb_edit["Can_xem_lai"].cell(row=2, column=8, value="Hỏi CĐT: Xác nhận thông số")
+    wb_edit.save(xlsx_p)
+    wb_edit.close()
+
+    # Trích thêm 1 lô khác đứng TRƯỚC lô kỹ thuật (làm đổi số thứ tự Mã YC YC-0001 -> YC-0002!) rồi chạy lại Tổng hợp (/hsmt/check)
+    ebdl_lo = next(x for x in manifest["lo"] if x["chunk"] == "01_e_bdl")
+    ebdl_bid = next(b for b in ebdl_lo["block_ids"] if len(goi.khoi[b].van_ban) >= 12)
+    save_lo(
+        pkg_dir,
+        ebdl_lo["id"],
+        {
+            "khoi_da_doc": ebdl_lo["block_ids"],
+            "yeu_cau": [
+                {
+                    "block_id": ebdl_bid,
+                    "quote": goi.khoi[ebdl_bid].van_ban,
+                    "noi_dung": "Yêu cầu bổ sung từ E-BDL làm dịch số thứ tự YC",
+                    "nhom": "bao_dam_du_thau",
+                    "loai": "bat_buoc",
+                }
+            ],
+        },
+    )
+
+    r2 = client.post("/hsmt/check", json={"pkg_dir": str(pkg_dir)})
+    assert r2.status_code == 200
+    assert xlsx_p.with_name("TSKT_SO_SANH.prev.xlsx").is_file()
+
+    wb_re = openpyxl.load_workbook(xlsx_p, data_only=True)
+    # Kiểm tra cả 4 sheet đều giữ nguyên phần người dùng đã điền dù đã thêm lô mới!
+    cx_decisions = [
+        wb_re["Can_xem"].cell(row=r, column=9).value
+        for r in range(4, wb_re["Can_xem"].max_row + 1)
+    ]
+    assert "Đúng: đã đối chiếu" in cx_decisions
+
+    cl_rows = list(wb_re["Checklist_NopThau"].iter_rows(min_row=2, values_only=True))
+    assert any(r[6] == "Nguyễn Văn A" and r[7] == "[x] Đã chuẩn bị" and r[8] == "20/12/2026" for r in cl_rows)
+
+    ts_rows = list(wb_re["TSKT_SoSanh"].iter_rows(min_row=2, values_only=True))
+    assert any("Siemens Mobilett" in str(r[11]) and r[12] == "Đạt" for r in ts_rows)
+
+    cxl_rows = list(wb_re["Can_xem_lai"].iter_rows(min_row=2, values_only=True))
+    assert any(r[7] == "Hỏi CĐT: Xác nhận thông số" for r in cxl_rows)
+    wb_re.close()
+
+
+def test_a2_d6_reparse_invalidates_stale_batch_cache_and_corrupt_cache_handled(tmp_path):
+    """A2 + D6: Chia lô lại / parse lại làm đổi nội dung lô -> cache cũ không được dùng lại lặng lẽ; file JSON hỏng trả lỗi 400 rõ ràng."""
+    pkg_dir = _build_full_ehsmt_package(tmp_path / "IB2600889900")
+    parse_hsmt_package(pkg_dir, ocr_fallback=False)
+    prepare_hsmt_batches(pkg_dir, ngan_sach=25_000)
+
+    goi = load_goi(pkg_dir)
+    manifest = json.loads((pkg_dir / "_parsed" / "extract" / "manifest.json").read_text(encoding="utf-8"))
+    lo0 = manifest["lo"][0]
+    lo_id = lo0["id"]
+    bid = next(b for b in lo0["block_ids"] if len(goi.khoi[b].van_ban) >= 10)
+
+    reply1 = json.dumps(
+        {
+            "khoi_da_doc": lo0["block_ids"],
+            "yeu_cau": [
+                {
+                    "block_id": bid,
+                    "quote": goi.khoi[bid].van_ban,
+                    "noi_dung": "Yêu cầu bản 1",
+                    "nhom": "yeu_cau_chung",
+                    "loai": "bat_buoc",
+                }
+            ],
+        },
+        ensure_ascii=False,
+    )
+
+    with patch("kisorlib.hsmt_service.call_ai", return_value=_fake_ai_resp(reply1)) as mock_ai:
+        res1 = extract_hsmt_batch(pkg_dir, lo_id, provider="gemini", api_key="k")
+        assert res1["skipped_cached"] is False
+        assert mock_ai.call_count == 1
+
+        # Cùng nội dung -> dùng cache
+        res_cached = extract_hsmt_batch(pkg_dir, lo_id, provider="gemini", api_key="k")
+        assert res_cached["skipped_cached"] is True
+        assert mock_ai.call_count == 1
+
+    # Bây giờ thay đổi nội dung PDF webform và parse + prepare lại (mã lô vẫn là '01_e_bdl__1' nhưng nội dung khối đã đổi!)
+    modified_pages = _sample_webform_pages()
+    modified_pages[6].append("E-CDNT 19.1 Yêu cầu bổ sung mới sau khi sửa HSMT: hiệu lực E-HSDT ≥ 150 ngày.")
+    _write_unicode_pdf(pkg_dir / "E-HSMT hồ sơ mời thầu IB2600889900.pdf", modified_pages)
+    parse_hsmt_package(pkg_dir, ocr_fallback=False)
+
+    # D6: Nếu chưa chạy prepare lại mà bấm /hsmt/check khi file llm/<lo>.json lệch nội dung hoặc hỏng -> trả 400 thân thiện (không 500 KeyError)
+    llm_file = pkg_dir / "_parsed" / "extract" / "llm" / f"{lo_id}.json"
+    llm_file.write_text("{ JSON_BI_HONG ", encoding="utf-8")
+    r_corrupt_chk = client.post("/hsmt/check", json={"pkg_dir": str(pkg_dir)})
+    assert r_corrupt_chk.status_code == 400
+    assert "bị hỏng JSON" in r_corrupt_chk.json()["detail"]
+
+    # Chạy prepare_hsmt_batches lại: file cache cũ/hỏng phải được dọn sang _stale, da_co_ket_qua = False!
+    prep_new = prepare_hsmt_batches(pkg_dir, ngan_sach=25_000)
+    assert prep_new["uoc_tinh_token"]["so_lo_da_co_ket_qua"] == 0
+    goi_new = load_goi(pkg_dir)
+    man_new = json.loads((pkg_dir / "_parsed" / "extract" / "manifest.json").read_text(encoding="utf-8"))
+    lo0_new = next(x for x in man_new["lo"] if x["id"] == lo_id)
+    bid_new = next(b for b in lo0_new["block_ids"] if len(goi_new.khoi[b].van_ban) >= 10)
+    reply2 = json.dumps(
+        {
+            "khoi_da_doc": lo0_new["block_ids"],
+            "yeu_cau": [
+                {
+                    "block_id": bid_new,
+                    "quote": goi_new.khoi[bid_new].van_ban,
+                    "noi_dung": "Yêu cầu bản 2 mới",
+                    "nhom": "yeu_cau_chung",
+                    "loai": "bat_buoc",
+                }
+            ],
+        },
+        ensure_ascii=False,
+    )
+    with patch("kisorlib.hsmt_service.call_ai", return_value=_fake_ai_resp(reply2)) as mock_ai2:
+        res_re = extract_hsmt_batch(pkg_dir, lo_id, provider="gemini", api_key="k", force=False)
+        assert res_re["skipped_cached"] is False
+        assert mock_ai2.call_count == 1
+
+
+def test_d1_d4_d7_zip_security_corrupt_webform_and_inverted_markers(tmp_path):
+    """D1 + D4 + D7: Zip-slip, zip bomb, zip mật khẩu và PDF webform hỏng không làm sập /hsmt/parse; cảnh báo đoán file PDF & mốc chương ngược."""
+    from bid_core.parser import attachments as att_mod
+    from bid_core.parser.egp import detect_sections_with_warnings
+
+    pkg_dir = tmp_path / "Pkg_EdgeCases"
+    pkg_dir.mkdir()
+
+    # D4: Tên PDF không có chữ 'mời thầu' và nội dung PDF bị hỏng hoàn toàn
+    (pkg_dir / "Tai_lieu_khac.pdf").write_bytes(b"%PDF-1.4 CORRUPTED STREAM DATA")
+
+    # D1: Zip thứ 1 có đường dẫn zip-slip '../../EvilSlip.docx' -> chỉ giải nén lấy basename an toàn bên trong attachments_extracted
+    with zipfile.ZipFile(pkg_dir / "File_1_Slip.zip", "w") as zf:
+        zf.writestr("../../EvilSlip_Chuong_V.docx", _make_chuong_v_docx_bytes())
+
+    # D1: Zip thứ 2 đặt mật khẩu thật ở header nhị phân PKZIP (bit 0 của general purpose flag ở cả local & central header)
+    enc_buf = io.BytesIO()
+    with zipfile.ZipFile(enc_buf, "w") as zf:
+        zf.writestr("Secret.docx", b"encrypted-bytes")
+    raw_zip = bytearray(enc_buf.getvalue())
+    lh_pos = raw_zip.find(b"PK\x03\x04")
+    cd_pos = raw_zip.find(b"PK\x01\x02")
+    raw_zip[lh_pos + 6] |= 0x01
+    raw_zip[cd_pos + 8] |= 0x01
+    (pkg_dir / "File_2_Encrypted.zip").write_bytes(bytes(raw_zip))
+
+    # D1: Zip thứ 3 vượt ngưỡng dung lượng giải nén (hạ ngưỡng tạm qua patch để test nhanh 1ms)
+    with zipfile.ZipFile(pkg_dir / "File_3_Bomb.zip", "w") as zf:
+        zf.writestr("BigPayload.docx", b"X" * 120_000)
+
+    with patch.object(att_mod, "MAX_SINGLE_FILE_BYTES", 80_000):
+        r_parse = client.post("/hsmt/parse", json={"pkg_dir": str(pkg_dir), "ocr_fallback": False})
+
+    assert r_parse.status_code == 200
+    summary = r_parse.json()["summary"]
+    warns = "\n".join(summary["canh_bao"])
+    assert "tạm chọn 'Tai_lieu_khac.pdf'" in warns
+    assert "Không đọc được PDF webform" in warns
+    assert "đặt mật khẩu" in warns
+    assert "Dừng giải nén" in warns
+    # File đính kèm hợp lệ vẫn được parse bình thường dù PDF webform hỏng, và không thoát ra ngoài thư mục!
+    assert not (tmp_path / "EvilSlip_Chuong_V.docx").exists()
+    assert any(d["ten_file"] == "EvilSlip_Chuong_V.docx" and d["trang_thai"] == "ok" for d in summary["tai_lieu"])
+
+    # D7: Mốc Chương III xuất hiện ở trang 7 trước Chương II ở trang 9 -> khoảng ngược (9 > 6) phải bị loại bỏ và sinh cảnh báo!
+    pages_inv = ["Bìa"] * 6 + [
+        "Chương III. TIÊU CHUẨN ĐÁNH GIÁ E-HSDT",
+        "Trang đệm",
+        "Chương II. BẢNG DỮ LIỆU ĐẤU THẦU",
+    ]
+    secs, sec_warns = detect_sections_with_warnings(pages_inv)
+    assert "chuong_2_ebdl" not in secs
+    assert any("ngược thứ tự" in w for w in sec_warns)
+
+
+def test_d2_d3_d5_d8_d11_d13_d14_quote_digits_flags_checklist_mau_and_law(tmp_path):
+    """Kiểm chứng D2 (quote sai chữ số / khớp mờ gắn needs_review), D3 (cờ Mẫu 04A chỉ quét WF), D5 (checklist Mục 1 chỉ quét WF), D8 (xuat_mau_hsmt không rớt yêu cầu chung), D11 (_put 1 cột), D13 (law-wiki thật nếu có), D14 (xlsx_reader số nguyên/công thức) & chuan_hoa."""
+    import datetime as _dt
+    from bid_core.extract import checklist as cl_mod
+    from bid_core.extract.chuan_hoa import chuan_hoa
+    from bid_core.extract.kiem import kiem_yeu_cau
+    from bid_core.extract.quote import KHONG_KHOP, KHOP_MO, match_text
+    from bid_core.extract.xuat import xuat_mau_hsmt
+    from bid_core.parser.xlsx_reader import read_xlsx
+
+    # 1. D2: Quote dài ~200 ký tự nhưng chép sai '≥ 100 kW' thành '≥ 10 kW' (điểm mờ ~0.99) -> PHẢI bị đánh KHONG_KHOP!
+    orig_long = (
+        "Hệ thống máy chụp cắt lớp vi tính đa dãy đầu thu phải đáp ứng đầy đủ tiêu chuẩn chất lượng quốc tế "
+        "với công suất phát tia tối đa của bóng phát tia X đạt mức ≥ 100 kW liên tục trong suốt ca chụp lâm sàng."
+    )
+    wrong_digit_quote = orig_long.replace("≥ 100 kW", "≥ 10 kW")
+    st_digit, score_digit, _, _ = match_text(wrong_digit_quote, orig_long)
+    assert score_digit >= 0.95
+    assert st_digit == KHONG_KHOP  # Sai chữ số tuyệt đối không được lọt qua khop_mo!
+
+    # Khớp mờ không sai chữ số (khác 1 chữ cái nhỏ) -> KHOP_MO nhưng kiem_yeu_cau vẫn BẮT BUỘC gắn needs_review = True!
+    minor_typo_quote = orig_long.replace("lâm sàng", "lam sàng")
+    st_fuzzy, _, _, _ = match_text(minor_typo_quote, orig_long)
+    assert st_fuzzy == KHOP_MO
+
+    pkg_dir = _build_full_ehsmt_package(tmp_path / "IB2600889900")
+    # Bổ sung 1 file PDF đính kèm có trang 11 chứa cụm "thương thảo hợp đồng" & "chứng nhận bảo hiểm bảo lãnh" + "Mục 1. Đánh giá tính hợp lệ của E-HSDT"
+    # để kiểm chứng D3 (không làm tắt oan cờ Mẫu 04A của WF) và D5 (checklist không quét nhầm file đính kèm)!
+    att_pdf = tmp_path / "Chuong_V_DinhKem.pdf"
+    att_pages = [["Trang đính kèm TSKT"] for _ in range(10)] + [
+        [
+            "Tài liệu đính kèm trùng trang 11 với Mẫu 04A:",
+            "chứng nhận bảo hiểm bảo lãnh và thương thảo hợp đồng đầy đủ.",
+            "Mục 1. Đánh giá tính hợp lệ của E-HSDT",
+            "1. Khoản giả mạo nằm trong PDF đính kèm không được phép lọt vào Checklist tầng C.",
+        ]
+    ]
+    _write_unicode_pdf(att_pdf, att_pages)
+    with zipfile.ZipFile(pkg_dir / "File_IB2600889900.zip", "a") as zf:
+        zf.write(att_pdf, arcname="Chuong_V_PhuLuc.pdf")
+
+    parse_hsmt_package(pkg_dir, ocr_fallback=False)
+    prepare_hsmt_batches(pkg_dir)
+    goi = load_goi(pkg_dir)
+
+    # Kiểm chứng kiem_yeu_cau với quote khớp mờ -> needs_review == True
+    wf_bid = next(iter(goi.khoi))
+    goi.khoi[wf_bid].van_ban = orig_long
+    checked_fuzzy = kiem_yeu_cau(
+        goi,
+        {
+            "block_id": wf_bid,
+            "quote": minor_typo_quote,
+            "noi_dung": "Kiểm tra khớp mờ",
+            "nhom": "ky_thuat",
+            "loai": "bat_buoc",
+        },
+    )
+    assert checked_fuzzy["trang_thai_quote"] == KHOP_MO
+    assert checked_fuzzy["needs_review"] is True
+
+    # 2. D3: Cờ mau_04_thieu_tt134 VẪN PHẢI BẬT vì Mẫu 04A trong WF thiếu điều khoản TT 134, bất chấp PDF đính kèm trang 11 có chữ đó!
+    flags = lap_co(goi, [])
+    assert any(f["loai_co"] == "mau_04_thieu_tt134" for f in flags)
+
+    # 3. D5: muc1_hop_le chỉ lấy các khoản từ WF, tuyệt đối không lấy "Khoản giả mạo nằm trong PDF đính kèm"!
+    muc1_items = cl_mod.muc1_hop_le(goi)
+    assert len(muc1_items) == 2
+    assert all(it["block_id"].startswith("WF:") for it in muc1_items)
+    assert not any("giả mạo" in it["noi_dung"] for it in muc1_items)
+
+    # 4. D8: xuat_mau_hsmt giữ cả yêu cầu kỹ thuật chung chưa gắn `phan_lo` vào file mẫu đáp ứng từng phần/lô
+    cv_bid = next(b for b in goi.khoi if not b.startswith("WF:"))
+    kq_sample = {
+        "yeu_cau": [
+            {
+                "id": "YC-0001",
+                "block_id": cv_bid,
+                "chunk": "04_chuong_v_yeu_cau_chung",
+                "nhom": "yeu_cau_chung",
+                "phan_lo": None,  # LLM để trống phần/lô cho yêu cầu chung
+                "quote": goi.khoi[cv_bid].van_ban,
+                "nguon": "Chương V",
+                "needs_review": False,
+            }
+        ]
+    }
+    mau_meta = {
+        "ten_mau": "Mẫu số 21C",
+        "tieu_de": "Bảng đáp ứng kỹ thuật",
+        "cot": ["STT", "Yêu cầu E-HSMT", "Đề xuất E-HSDT", "Ghi chú"],
+        "thong_tin_chung": [],
+    }
+    mau_files = xuat_mau_hsmt(goi, kq_sample, mau_meta, tmp_path / "out_mau")
+    assert len(mau_files) == 1
+    wb_mau = openpyxl.load_workbook(mau_files[0], data_only=True)
+    mau_texts = [str(r[1] or "") for r in wb_mau.active.iter_rows(values_only=True) if len(r) > 1]
+    assert any(goi.khoi[cv_bid].van_ban in t for t in mau_texts)
+    wb_mau.close()
+
+    # 5. D11: Sheet có cả 2 cột ứng viên ("Tên gói thầu" VÀ "Tên Kế hoạch") -> preview_hsmt_to_excel_fields chỉ ghi vào cột đầu tiên!
+    proj_dir = tmp_path / "Proj_D11"
+    (proj_dir / "1. Data").mkdir(parents=True)
+    wb_d11 = openpyxl.Workbook()
+    ws_d11 = wb_d11.active
+    ws_d11.title = "GoiThau"
+    ws_d11.append(["TT", "Tên gói thầu", "Tên Kế hoạch", "Đăng tải TBMT"])
+    wb_d11.save(proj_dir / "1. Data" / "D11.xlsx")
+    wb_d11.close()
+    prev_d11 = preview_hsmt_to_excel_fields(AppConfig(ProjectPath=str(proj_dir)), pkg_dir, "D11.xlsx", "GoiThau")
+    assert "Tên gói thầu" in prev_d11["fields"]
+    assert "Tên Kế hoạch" not in prev_d11["fields"]
+
+    # 6. D14: read_xlsx định dạng số nguyên không đuôi '.0', ngày dd/MM/yyyy và không bỏ sót công thức chưa có cache
+    sample_xlsx = tmp_path / "SpecTable.xlsx"
+    wb_x = openpyxl.Workbook()
+    ws_x = wb_x.active
+    ws_x["A1"] = 2521105560.0
+    ws_x["B1"] = _dt.datetime(2026, 12, 16, 0, 0)
+    ws_x["C1"] = "=SUM(A1:A5)"
+    wb_x.save(sample_xlsx)
+    wb_x.close()
+    xlsx_blocks = {b.block_id: b.van_ban for b in read_xlsx(sample_xlsx, "X1")}
+    assert xlsx_blocks["X1:1!A1"] == "2521105560"
+    assert xlsx_blocks["X1:1!B1"] == "16/12/2026"
+    assert "=SUM(A1:A5)" in xlsx_blocks["X1:1!C1"]
+
+    # 7. Unit test trực tiếp cho chuan_hoa.py (32,5 kW chuẩn hóa về đơn vị gốc SI 32500 W)
+    ch_ge = chuan_hoa(">=", "32,5", "kW", "Công suất phát tia")
+    assert ch_ge["trang_thai"] == "so"
+    assert ch_ge["don_vi"] == "W"
+    assert ch_ge["min"] == pytest.approx(32500.0)
+    ch_range = chuan_hoa("trong_khoang", "10 - 40", "°C", "Nhiệt độ làm việc")
+    assert ch_range["min"] == pytest.approx(10.0) and ch_range["max"] == pytest.approx(40.0)
+
+    # 8. D13 + D15: Kiểm thử tra cứu kho law-wiki-bidding-v2 thật (nếu có trên máy phát triển) + tự nạp lại khi đổi fingerprint
+    sibling_wiki = Path(__file__).resolve().parents[2] / "law-wiki-bidding-v2"
+    if (sibling_wiki / "wiki").is_dir():
+        from bid_core.extract.co import CAN_CU, tra_can_cu
+        from bid_core.law.corpus import load_kho
+
+        with patch.dict("os.environ", {"BID_LAW_WIKI_DIR": str(sibling_wiki)}):
+            load_kho.cache_clear()
+            for nhom_cc in CAN_CU:
+                res_cc = tra_can_cu(nhom_cc)
+                assert res_cc and all(x["da_doi_chieu"] for x in res_cc), f"Lỗi đối chiếu căn cứ nhóm {nhom_cc}"
+            load_kho.cache_clear()
+

@@ -565,6 +565,8 @@ pub async fn ai_template_convert_save(
     output_docx_path: String,
     replacements: Vec<AiTemplatePatchItem>,
     overwrite: Option<bool>,
+    expected_source_sha256: Option<String>,
+    require_valid_syntax: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<serde_json::Value, AppError> {
     let cfg = state.get_config();
@@ -573,6 +575,8 @@ pub async fn ai_template_convert_save(
         output_docx_path,
         replacements,
         overwrite: overwrite.unwrap_or(false),
+        expected_source_sha256: expected_source_sha256.unwrap_or_default(),
+        require_valid_syntax: require_valid_syntax.unwrap_or(true),
     };
     kisordoc::ai_template_convert_save(&state.http_client, &cfg.kisor_api_url, &req).await
 }

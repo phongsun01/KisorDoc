@@ -178,11 +178,11 @@ def _co_tat_dinh(goi: GoiDaParse) -> list[dict]:
 
 
 def _khoi_trang(goi: GoiDaParse, ten: str) -> list:
-    """Khối PDF hệ thống thuộc một vùng trang của `ban_do_trang` (Mẫu 04A, Mẫu 01... nằm ngoài 6 chunk)."""
+    """Khối PDF hệ thống (`WF`) thuộc một vùng trang của `ban_do_trang` (Mẫu 04A, Mẫu 01... nằm ngoài 6 chunk)."""
     r = (goi.summary.get("ban_do_trang") or {}).get(ten)
     if not r:
         return []
-    return [k for k in goi.khoi.values() if k.trang and r["tu"] <= k.trang <= r["den"]]
+    return [k for k in goi.khoi.values() if k.tai_lieu == "WF" and k.trang and r["tu"] <= k.trang <= r["den"]]
 
 
 def _gia_tri_bddt(goi: GoiDaParse) -> list[int]:

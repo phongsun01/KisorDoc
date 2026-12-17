@@ -16,7 +16,15 @@ from pathlib import Path
 from . import models
 from .attachments import classify_attachment, extract_attachments
 from .document import parse_document, sha256_file
-from .egp import CHUNKS, LOT_CODE_RE, SECTION_CHUNK, detect_sections, extract_lots, parse_cover_metadata
+from .egp import (
+    CHUNKS,
+    LOT_CODE_RE,
+    SECTION_CHUNK,
+    detect_sections,
+    detect_sections_with_warnings,
+    extract_lots,
+    parse_cover_metadata,
+)
 from .models import ParsedDocument
 from .pdf_reader import blocks_from_pages, clean_page_text, needs_ocr, pages_without_text, read_pdf_pages
 from .tskt import SpecRow, classify_line, extract_spec_rows, spec_table_ids
@@ -128,30 +136,53 @@ def parse_package(pkg_dir: Path, out_dir: Path | None = None, selected_lots: lis
     pkg.chunks = {c: [] for c in CHUNKS}
 
     # 1. PDF webform
+    all_pdfs = sorted(pkg_dir.glob("*.pdf"))
     pdf = find_webform_pdf(pkg_dir)
     if pdf is None:
         pkg.warnings.append(f"Không thấy file PDF hồ sơ mời thầu trong {pkg_dir.name}")
     else:
-        pages = read_pdf_pages(pdf)
+        if "mời thầu" not in unicodedata.normalize("NFC", pdf.name).lower():
+            extra_note = f" (trong {len(all_pdfs)} file PDF)" if len(all_pdfs) > 1 else ""
+            pkg.warnings.append(
+                f"Không thấy PDF có cụm 'mời thầu' trong tên{extra_note}; tạm chọn '{pdf.name}' làm PDF webform — vui lòng kiểm tra lại."
+            )
         wf = ParsedDocument(
-            ma="WF", ten_file=unicodedata.normalize("NFC", pdf.name), duong_dan=unicodedata.normalize("NFC", pdf.name),
-            sha256=sha256_file(pdf), dinh_dang="pdf", vai_tro="webform", so_trang=len(pages),
-            trang_khong_chu=pages_without_text(pages),
+            ma="WF",
+            ten_file=unicodedata.normalize("NFC", pdf.name),
+            duong_dan=unicodedata.normalize("NFC", pdf.name),
+            sha256=sha256_file(pdf),
+            dinh_dang="pdf",
+            vai_tro="webform",
         )
-        if needs_ocr(pages):
-            wf.trang_thai = models.CAN_OCR
-            wf.ghi_chu = "PDF webform không có lớp chữ: cần OCR (MVP chưa làm)."
-            pkg.warnings.append(f"{pdf.name}: cần OCR")
-        else:
-            wf.blocks = blocks_from_pages(pages, "WF")
-            pkg.meta = parse_cover_metadata(pages[0])
-            pkg.sections = detect_sections(pages)
-            if "chuong_2_ebdl" in pkg.sections:
-                pkg.lots = extract_lots(pages, pkg.sections["chuong_2_ebdl"])
-            for need in ("chuong_2_ebdl", "chuong_3_muc_2", "chuong_4_mau_01", "chuong_7_edkct"):
-                if need not in pkg.sections:
-                    pkg.warnings.append(f"Không nhận ra phần `{need}` trong PDF webform: cần xem tay")
-            _webform_chunks(pkg, pages, wf)
+        try:
+            pages = read_pdf_pages(pdf)
+        except Exception as exc:  # noqa: BLE001 — PDF hỏng / đặt mật khẩu: ghi nhận lỗi, tiếp tục xử lý đính kèm
+            wf.trang_thai = models.LOI
+            wf.ghi_chu = f"Không đọc được PDF webform ({type(exc).__name__}: {exc})"
+            pkg.warnings.append(f"{pdf.name}: {wf.ghi_chu}")
+            pages = None
+
+        if pages is not None:
+            wf.so_trang = len(pages)
+            wf.trang_khong_chu = pages_without_text(pages)
+            if needs_ocr(pages):
+                wf.trang_thai = models.CAN_OCR
+                wf.ghi_chu = "PDF webform không có lớp chữ: cần OCR (MVP chưa làm)."
+                pkg.warnings.append(f"{pdf.name}: cần OCR")
+            else:
+                wf.blocks = blocks_from_pages(pages, "WF")
+                pkg.meta = parse_cover_metadata(pages[0]) if pages else {}
+                pkg.sections, sec_warns = detect_sections_with_warnings(pages)
+                pkg.warnings.extend(sec_warns)
+                if "chuong_2_ebdl" in pkg.sections:
+                    pkg.lots = extract_lots(pages, pkg.sections["chuong_2_ebdl"])
+                for need in ("chuong_2_ebdl", "chuong_3_muc_2", "chuong_4_mau_01", "chuong_7_edkct"):
+                    if need not in pkg.sections:
+                        pkg.warnings.append(f"Không nhận ra phần `{need}` trong PDF webform: cần xem tay")
+                _webform_chunks(pkg, pages, wf)
+                for sec, chunk_key in SECTION_CHUNK.items():
+                    if sec in pkg.sections and not pkg.chunks.get(chunk_key):
+                        pkg.warnings.append(f"Phần `{sec}` (`{chunk_key}`) không trích được khối văn bản nào: cần xem tay")
         wf.finalize()
         pkg.documents.append(wf)
 

@@ -21,6 +21,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 SUPPORTED_DOC_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
+MAX_WINRT_IMAGE_DIM = 2500  # WinRT OcrEngine.MaxImageDimension = 2600px; thu nhỏ về <= 2500px để an toàn tuyệt đối
+MIN_DIGITAL_CHARS_PER_PAGE = 100
+MIN_SUBSTANTIAL_PAGE_CHARS = 80
 
 VI_INSTALL_HINT = (
     "Máy Windows hiện chưa cài gói ngôn ngữ OCR Tiếng Việt (vi-VN), nên WinRT OCR offline có thể mất dấu tiếng Việt. "
@@ -46,20 +49,29 @@ def _run_powershell_utf8(ps_script: str, timeout_sec: float = 45.0) -> str:
     )
     encoded = base64.b64encode(wrapped.encode("utf-16-le")).decode("ascii")
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    proc = subprocess.run(
-        [
-            "powershell.exe",
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-EncodedCommand",
-            encoded,
-        ],
-        capture_output=True,
-        timeout=timeout_sec,
-        creationflags=creationflags,
-    )
+    try:
+        proc = subprocess.run(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-EncodedCommand",
+                encoded,
+            ],
+            capture_output=True,
+            timeout=timeout_sec,
+            creationflags=creationflags,
+        )
+    except subprocess.TimeoutExpired as exc:
+        # Không ném lại TimeoutExpired gốc vì exc.cmd chứa nguyên chuỗi -EncodedCommand base64 dài
+        raise RuntimeError(
+            f"Quá thời gian xử lý Windows WinRT OCR ({int(timeout_sec)} giây). "
+            "Hãy thử giảm số trang tài liệu hoặc chuyển sang chế độ AI Vision trực tiếp."
+        ) from None
+    except OSError as exc:
+        raise RuntimeError(f"Không thể khởi chạy PowerShell cho Windows WinRT OCR: {exc}") from exc
     stdout_text = proc.stdout.decode("utf-8", errors="replace").strip()
     stderr_text = proc.stderr.decode("utf-8", errors="replace").strip()
     if proc.returncode != 0:
@@ -131,24 +143,37 @@ def run_winrt_ocr_on_images(image_paths: List[Path], preferred_lang: str = "vi")
             "warnings": [],
         }
 
-    # Chuẩn hóa ảnh (VD: .webp hoặc ảnh CMYK/RGBA lạ) sang PNG tạm nếu cần để BitmapDecoder của WinRT luôn đọc được
+    # Chuẩn hóa ảnh (.webp/.tif, CMYK/RGBA, xoay EXIF, hoặc ảnh chụp điện thoại > 2500px vượt ngưỡng WinRT 2600px)
+    from PIL import Image, ImageOps
+
     temp_dir_obj = tempfile.TemporaryDirectory(prefix="kisordoc_ocr_")
     temp_dir = Path(temp_dir_obj.name)
     try:
         prepared_paths: List[str] = []
+        resized_count = 0
         for idx, img_p in enumerate(image_paths):
             p = Path(img_p).resolve()
             if not p.is_file():
                 raise FileNotFoundError(f"Không tìm thấy tệp ảnh để OCR: {p.name}")
-            if p.suffix.lower() in {".png", ".jpg", ".jpeg", ".bmp"}:
-                prepared_paths.append(str(p))
-            else:
-                from PIL import Image
-
-                out_png = temp_dir / f"page_{idx}.png"
-                with Image.open(p) as im:
+            with Image.open(p) as raw_im:
+                im = ImageOps.exif_transpose(raw_im)
+                needs_resize = max(im.width, im.height) > MAX_WINRT_IMAGE_DIM
+                needs_convert = (
+                    needs_resize
+                    or p.suffix.lower() not in {".png", ".jpg", ".jpeg", ".bmp"}
+                    or im.mode not in ("RGB", "L")
+                    or im is not raw_im
+                )
+                if not needs_convert:
+                    prepared_paths.append(str(p))
+                else:
+                    if needs_resize:
+                        im = im.copy()
+                        im.thumbnail((MAX_WINRT_IMAGE_DIM, MAX_WINRT_IMAGE_DIM), Image.Resampling.LANCZOS)
+                        resized_count += 1
+                    out_png = temp_dir / f"page_{idx}.png"
                     im.convert("RGB").save(out_png, format="PNG")
-                prepared_paths.append(str(out_png))
+                    prepared_paths.append(str(out_png))
 
         paths_json = json.dumps(prepared_paths, ensure_ascii=False)
         pref_escaped = (preferred_lang or "vi").replace("'", "")
@@ -222,7 +247,8 @@ $outObj = [PSCustomObject]@{{
 }}
 ConvertTo-Json -InputObject $outObj -Compress -Depth 4
 """
-        raw = _run_powershell_utf8(ps_script, timeout_sec=60.0)
+        dynamic_timeout = min(240.0, max(45.0, 25.0 + len(prepared_paths) * 8.0))
+        raw = _run_powershell_utf8(ps_script, timeout_sec=dynamic_timeout)
         data = json.loads(raw)
         pages = data.get("pages") or []
         if isinstance(pages, str):
@@ -233,6 +259,10 @@ ConvertTo-Json -InputObject $outObj -Compress -Depth 4
         warnings: List[str] = []
         if not has_vi:
             warnings.append(VI_INSTALL_HINT)
+        if resized_count > 0:
+            warnings.append(
+                f"Đã tự động thu nhỏ {resized_count} ảnh độ phân giải cao về ≤ {MAX_WINRT_IMAGE_DIM}px để tương thích Windows WinRT OCR."
+            )
 
         joined = "\n\n".join(
             f"--- Trang {i + 1} ---\n{txt}" if len(pages_clean) > 1 else txt
@@ -290,16 +320,27 @@ def extract_text_offline(
             f"File PDF '{p.name}' có {total_pages} trang, vượt giới hạn cho phép ({max_pdf_pages} trang)."
         )
 
-    digital_pages: List[str] = []
+    per_page_texts: List[str] = []
     total_chars = 0
-    for idx, page in enumerate(reader.pages):
+    substantial_pages = 0
+    for page in reader.pages:
         txt = (page.extract_text() or "").strip()
+        per_page_texts.append(txt)
         total_chars += len(txt)
-        if txt:
-            digital_pages.append(f"--- Trang {idx + 1} ---\n{txt}")
+        if len(txt) >= MIN_SUBSTANTIAL_PAGE_CHARS:
+            substantial_pages += 1
 
-    # Nếu trung bình >= 25 ký tự/trang -> coi là PDF điện tử có lớp text
-    if total_chars >= max(25, total_pages * 15):
+    digital_pages = [
+        f"--- Trang {idx + 1} ---\n{txt}" for idx, txt in enumerate(per_page_texts) if txt
+    ]
+
+    # Ngưỡng chặt cho PDF điện tử: trung bình >= 100 ký tự/trang VÀ >= 50% số trang có văn bản đáng kể (>= 80 ký tự)
+    # để PDF scan có chân trang số hóa (~30 ký tự/trang) không bị nhận nhầm là PDF điện tử.
+    is_rich_digital = total_pages > 0 and (
+        total_chars >= total_pages * MIN_DIGITAL_CHARS_PER_PAGE
+        and substantial_pages * 2 >= total_pages
+    )
+    if is_rich_digital:
         return {
             "method": "pypdf_text",
             "page_count": total_pages,
@@ -308,30 +349,62 @@ def extract_text_offline(
             "warnings": [],
         }
 
-    # PDF dạng scan (ít/không có text): trích ảnh nhúng trong từng trang PDF để chạy WinRT OCR
+    # PDF ít chữ hoặc nghi là PDF scan có kèm chân trang điện tử: trích 3 ảnh diện tích lớn nhất trên mỗi trang thiếu chữ
     from PIL import Image
 
     with tempfile.TemporaryDirectory(prefix="kisordoc_pdfimg_") as tmp_dir:
         tmp_p = Path(tmp_dir)
         extracted_imgs: List[Path] = []
+        img_page_owners: List[int] = []
         for p_idx, page in enumerate(reader.pages):
+            if len(per_page_texts[p_idx]) >= MIN_DIGITAL_CHARS_PER_PAGE:
+                continue  # Trang này đã có lớp chữ điện tử đầy đủ
             try:
                 page_imgs = list(page.images)
             except Exception:
                 page_imgs = []
-            for i_idx, img_file in enumerate(page_imgs[:3]):  # tối đa 3 ảnh lớn nhất/trang
+            # Giải mã và sắp xếp theo diện tích giảm dần để lấy đúng 3 ảnh nội dung lớn nhất (không lấy nhầm logo/con dấu đứng đầu)
+            candidates: List[tuple[int, int, Image.Image]] = []
+            for raw_idx, img_file in enumerate(page_imgs):
                 try:
-                    with Image.open(io.BytesIO(img_file.data)) as im:
-                        if im.width < 120 or im.height < 60:
-                            continue  # bỏ qua logo/icon quá nhỏ
-                        out_img = tmp_p / f"p{p_idx + 1}_i{i_idx + 1}.png"
-                        im.convert("RGB").save(out_img, format="PNG")
-                        extracted_imgs.append(out_img)
+                    im = Image.open(io.BytesIO(img_file.data))
+                    im.load()
+                    if im.width < 120 or im.height < 60:
+                        im.close()
+                        continue  # bỏ qua logo/icon quá nhỏ
+                    candidates.append((im.width * im.height, raw_idx, im))
                 except Exception:
                     continue
+            candidates.sort(key=lambda item: (-item[0], item[1]))
+            for keep_idx, (_, _, im) in enumerate(candidates[:3]):
+                try:
+                    out_img = tmp_p / f"p{p_idx + 1}_i{keep_idx + 1}.png"
+                    im.convert("RGB").save(out_img, format="PNG")
+                    extracted_imgs.append(out_img)
+                    img_page_owners.append(p_idx)
+                except Exception:
+                    pass
+                finally:
+                    im.close()
+            for _, _, leftover_im in candidates[3:]:
+                leftover_im.close()
 
         if not extracted_imgs:
-            # Không trích được ảnh scan nào -> trả về phần text ít ỏi nếu có kèm cảnh báo
+            # Nếu file có chữ điện tử ngắn (VD: QĐ/thông báo 1 trang ít chữ, không chứa ảnh scan) -> vẫn trả pypdf_text hợp lệ
+            if total_chars >= 25:
+                sparse_warns: List[str] = []
+                if total_pages > 1 and total_chars < total_pages * MIN_DIGITAL_CHARS_PER_PAGE:
+                    sparse_warns.append(
+                        f"Lớp văn bản điện tử của PDF khá ít ({total_chars} ký tự / {total_pages} trang) và không có ảnh scan nhúng để OCR bổ sung."
+                    )
+                return {
+                    "method": "pypdf_text",
+                    "page_count": total_pages,
+                    "text": "\n\n".join(digital_pages).strip(),
+                    "has_vietnamese_ocr": True,
+                    "warnings": sparse_warns,
+                }
+            # Không có cả chữ lẫn ảnh nhúng -> trả cảnh báo gợi ý Gemini Vision
             return {
                 "method": "pypdf_empty",
                 "page_count": total_pages,
@@ -344,13 +417,33 @@ def extract_text_offline(
             }
 
         ocr_res = run_winrt_ocr_on_images(extracted_imgs)
-        combined_text = ocr_res["text"]
-        if digital_pages and not combined_text:
-            combined_text = "\n\n".join(digital_pages).strip()
+        ocr_by_page: Dict[int, List[str]] = {}
+        for owner_idx, ocr_txt in zip(img_page_owners, ocr_res["pages"]):
+            if ocr_txt:
+                ocr_by_page.setdefault(owner_idx, []).append(ocr_txt)
+
+        merged_pages: List[str] = []
+        for p_idx in range(total_pages):
+            dig = per_page_texts[p_idx]
+            ocr_parts = "\n".join(ocr_by_page.get(p_idx, [])).strip()
+            if ocr_parts and dig and dig not in ocr_parts:
+                body = f"{ocr_parts}\n{dig}"
+            else:
+                body = ocr_parts or dig
+            if body:
+                merged_pages.append(f"--- Trang {p_idx + 1} ---\n{body}" if total_pages > 1 else body)
+
+        combined_text = "\n\n".join(merged_pages).strip()
+        out_warnings = list(ocr_res["warnings"])
+        if total_chars > 0:
+            out_warnings.append(
+                f"PDF có lớp chữ điện tử rất ít ({total_chars} ký tự/{total_pages} trang, có thể chỉ là chân trang/tiêu đề); "
+                "hệ thống đã chạy WinRT OCR bổ sung trên ảnh trang scan."
+            )
         return {
             "method": f"pypdf_images+winrt_ocr ({ocr_res['language_used']})",
             "page_count": total_pages,
             "text": combined_text,
             "has_vietnamese_ocr": ocr_res["has_vietnamese"],
-            "warnings": ocr_res["warnings"],
+            "warnings": out_warnings,
         }

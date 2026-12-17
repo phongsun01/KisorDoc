@@ -396,7 +396,43 @@ def _commit_of(root: Path) -> str:
         return "khong-ro"
 
 
+def _kho_fingerprint(base: Path) -> tuple:
+    """Dấu vân tay nhẹ theo thời điểm sửa đổi các file văn bản trong law-wiki để tự nạp lại khi kho cập nhật."""
+    stamps: list[tuple[str, int]] = []
+    git_head = base / ".git" / "HEAD"
+    if git_head.is_file():
+        try:
+            stamps.append(("HEAD", git_head.stat().st_mtime_ns))
+        except OSError:
+            pass
+    for vb in VAN_BAN.values():
+        for rel in vb.files:
+            fp = base / rel
+            try:
+                stamps.append((rel, fp.stat().st_mtime_ns))
+            except OSError:
+                stamps.append((rel, -1))
+    return tuple(stamps)
+
+
 @lru_cache(maxsize=4)
+def _load_kho_by_fingerprint(base_str: str, _fingerprint: tuple) -> Kho:
+    base = Path(base_str)
+    dieu: dict[tuple[str, str], Dieu] = {}
+    chu_thich: dict[str, dict[str, str]] = {}
+    for vb in VAN_BAN.values():
+        for rel in vb.files:
+            fp = base / rel
+            if not fp.is_file():
+                continue  # thiếu lẻ 1 file chương không làm sập toàn bộ kho văn bản còn lại
+            text, notes = tach_chu_thich(fp.read_text(encoding="utf-8-sig"))
+            if notes:
+                chu_thich.setdefault(vb.id, {}).update(notes)
+            for d in split_articles(text, vb.id, rel):
+                dieu.setdefault((vb.id, d.so), d)
+    return Kho(base, _commit_of(base), dieu, chu_thich=chu_thich)
+
+
 def load_kho(root: str | None = None) -> Kho:
     base = Path(root) if root else law_wiki_dir()
     if not (base / "wiki").is_dir():
@@ -404,16 +440,10 @@ def load_kho(root: str | None = None) -> Kho:
             f"Không thấy law-wiki ở {base}. Đặt BID_LAW_WIKI_DIR (hoặc BID_HOME có vendor/law-wiki-bidding-v2), "
             "hoặc chạy: git submodule update --init vendor/law-wiki-bidding-v2"
         )
-    dieu: dict[tuple[str, str], Dieu] = {}
-    chu_thich: dict[str, dict[str, str]] = {}
-    for vb in VAN_BAN.values():
-        for rel in vb.files:
-            text, notes = tach_chu_thich((base / rel).read_text(encoding="utf-8-sig"))
-            if notes:
-                chu_thich.setdefault(vb.id, {}).update(notes)
-            for d in split_articles(text, vb.id, rel):
-                dieu.setdefault((vb.id, d.so), d)
-    return Kho(base, _commit_of(base), dieu, chu_thich=chu_thich)
+    return _load_kho_by_fingerprint(str(base.resolve()), _kho_fingerprint(base))
+
+
+load_kho.cache_clear = _load_kho_by_fingerprint.cache_clear  # type: ignore[attr-defined]
 
 
 def build_index(kho: Kho | None = None) -> list[dict]:

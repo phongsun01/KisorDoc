@@ -229,7 +229,19 @@ def _clean_price_value(val: Any) -> Tuple[Any, Optional[str], Optional[str]]:
     Trả về (new_val, change_reason, ambiguous_reason).
     Nếu ambiguous_reason != None thì giữ nguyên val, không sửa.
     """
-    if val is None or isinstance(val, bool) or isinstance(val, (int, float)):
+    if val is None:
+        return val, None, None
+    if isinstance(val, bool):
+        return val, None, f"Giá trị boolean ('{val}') không hợp lệ cho cột giá/số tiền."
+    if isinstance(val, int):
+        return val, None, None
+    if isinstance(val, float):
+        import math
+
+        if math.isnan(val) or math.isinf(val):
+            return val, None, "Giá trị số thực NaN/Inf không hợp lệ."
+        if val.is_integer():
+            return int(val), None, None
         return val, None, None
 
     raw = str(val).strip()
@@ -748,7 +760,10 @@ def apply_clean_excel(
         raise
 
     wb.close()
-    record_post_write(cp_id, cfg.checkpoint_path)
+    try:
+        record_post_write(cp_id, cfg.checkpoint_path)
+    except Exception:
+        pass
 
     return {
         "ok": True,

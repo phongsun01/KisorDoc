@@ -10,7 +10,9 @@ kisorlib/ai_extract.py
 from __future__ import annotations
 
 import json
+import math
 import mimetypes
+import os
 import re
 from datetime import date, datetime
 from pathlib import Path
@@ -36,7 +38,7 @@ from .excel_cleaner import (
     clean_text_whitespace,
 )
 from .filters import number_to_vietnamese_words
-from .msc_client import list_excel_targets
+from .msc_client import is_protected_system_sheet, list_excel_targets
 from .ocr_offline import SUPPORTED_DOC_EXTENSIONS, extract_text_offline
 from .service import KisorService
 from .utils import _parse_repeat_key_id, resolve_sheet_query, safe_format
@@ -101,7 +103,44 @@ def _extract_json_object(raw_text: str) -> Dict[str, Any]:
     raise ValueError("Phản hồi của AI không đúng cấu trúc JSON mong đợi.")
 
 
+_BACKUP_FILENAME_HINT_RE = re.compile(r"(?:\bcopy\b|\bbak\b|\bbackup\b|\bold\b|\bprev\b|sao[\s_-]*luu)", re.IGNORECASE)
+_FORBIDDEN_FILE_NAMES = {".env", "ai_vault.dat", "settings.json"}
+
+
+def validate_safe_user_file_path(file_path: Path | str, allowed_extensions: set[str]) -> Path:
+    """Kiểm tra đường dẫn tệp đầu vào hợp lệ, đúng định dạng cho phép và không trỏ vào thư mục hệ thống/tệp khóa bí mật."""
+    raw_str = str(file_path or "").strip()
+    if not raw_str:
+        raise ValueError("Đường dẫn tệp không được để trống.")
+    if raw_str.startswith("\\\\"):
+        raise ValueError("Không hỗ trợ đường dẫn mạng UNC từ xa cho thao tác đọc tệp AI.")
+    p = Path(raw_str).resolve()
+    if p.name.lower() in _FORBIDDEN_FILE_NAMES:
+        raise ValueError(f"Từ chối truy cập tệp cấu hình nhạy cảm: '{p.name}'.")
+    ext = p.suffix.lower()
+    if ext not in allowed_extensions:
+        raise ValueError(
+            f"Định dạng '{ext or '(không có đuôi)'}' không được hỗ trợ. Chỉ chấp nhận: {', '.join(sorted(allowed_extensions))}."
+        )
+    win_root = os.environ.get("SystemRoot") or r"C:\Windows"
+    try:
+        win_resolved = Path(win_root).resolve()
+        if p == win_resolved or win_resolved in p.parents:
+            raise ValueError("Từ chối đọc tệp nằm trong thư mục hệ điều hành Windows.")
+    except ValueError:
+        raise
+    except Exception:
+        pass
+    if not p.is_file():
+        raise FileNotFoundError(f"Không tìm thấy file: {p.name}")
+    return p
+
+
 def _get_sheet_columns(cfg: AppConfig, target_filename: str, target_sheet: str) -> List[str]:
+    if is_protected_system_sheet(cfg, target_sheet):
+        raise ValueError(
+            f"Không được phép trích xuất hoặc ghi dữ liệu gói thầu vào sheet cấu hình hệ thống '{target_sheet}'."
+        )
     targets = list_excel_targets(cfg)
     file_entry = next((t for t in targets if t["file"] == target_filename), None)
     if not file_entry:
@@ -142,12 +181,27 @@ def _postprocess_fields(
         if isinstance(v, str) and not v.strip():
             continue
 
-        val: Any = clean_text_whitespace(v) if isinstance(v, str) else v
         ctype = _classify_column(target_col)
+        if isinstance(v, bool):
+            extra_notes.append(
+                f"Cột '{target_col}': Đã loại bỏ giá trị boolean ({v}) không hợp lệ từ phản hồi AI."
+            )
+            continue
+
+        if isinstance(v, float):
+            if math.isnan(v) or math.isinf(v):
+                extra_notes.append(f"Cột '{target_col}': Đã loại bỏ giá trị số NaN/Inf không hợp lệ.")
+                continue
+            if v.is_integer():
+                v = int(v)
+
+        val: Any = clean_text_whitespace(v) if isinstance(v, str) else v
         amb_msg: Optional[str] = None
 
         if ctype == "price":
             new_v, _, amb_msg = _clean_price_value(val)
+            if isinstance(new_v, float) and not math.isnan(new_v) and not math.isinf(new_v) and new_v.is_integer():
+                new_v = int(new_v)
             val = new_v
         elif ctype == "date":
             new_v, _, amb_msg = _clean_date_value(val)
@@ -216,12 +270,8 @@ def extract_document_to_row(
       - 'vision': Đính kèm trực tiếp file PDF/Ảnh gửi cho model đa phương thức.
       - 'ocr_text': Luôn trích xuất văn bản offline (pypdf / WinRT OCR) trước rồi gửi text cho AI.
     """
-    p = Path(file_path).resolve()
+    p = validate_safe_user_file_path(file_path, SUPPORTED_DOC_EXTENSIONS)
     ext = p.suffix.lower()
-    if ext not in SUPPORTED_DOC_EXTENSIONS:
-        raise ValueError(
-            f"Định dạng '{ext}' không được hỗ trợ. Vui lòng chọn PDF hoặc Ảnh ({', '.join(sorted(SUPPORTED_DOC_EXTENSIONS))})."
-        )
 
     validate_ai_file_limits(p, max_file_mb=max_file_mb, max_pdf_pages=max_pdf_pages)
     sheet_columns = _get_sheet_columns(cfg, target_filename, target_sheet)
@@ -302,8 +352,15 @@ def extract_document_to_row(
         "Trả về DUY NHẤT một đối tượng JSON hợp lệ, không kèm giải thích ngoài JSON."
     )
 
+    max_ocr_chars = 45000
+    if not use_vision and len(ocr_preview) > max_ocr_chars:
+        warnings.append(
+            f"Văn bản OCR dài {len(ocr_preview):,} ký tự đã được cắt ở {max_ocr_chars:,} ký tự đầu; "
+            "thông tin nằm ở các trang cuối có thể bị lược bớt."
+        )
+
     doc_section = (
-        f"\n\n=== NỘI DUNG VĂN BẢN TRÍCH XUẤT ({method_used}) ===\n{ocr_preview[:45000]}\n=== HẾT VĂN BẢN ==="
+        f"\n\n=== NỘI DUNG VĂN BẢN TRÍCH XUẤT ({method_used}) ===\n{ocr_preview[:max_ocr_chars]}\n=== HẾT VĂN BẢN ==="
         if not use_vision
         else "\n\n(Hãy đọc kỹ toàn bộ các trang và bảng biểu trong tệp đính kèm.)"
     )
@@ -390,8 +447,9 @@ def _normalize_vn_money_words(s: str) -> str:
     for suffix in ("đồng chẵn", "đồng", "vnđ", "vnd", "chẵn"):
         if t.endswith(suffix):
             t = t[: -len(suffix)].strip()
-    # Đồng nhất phương ngữ Bắc/Nam thường gặp trong đọc số tiền
+    # Đồng nhất phương ngữ Bắc/Nam & chính tả y/i thường gặp trong đọc số tiền
     replacements = [
+        ("tỉ", "tỷ"),
         ("ngàn", "nghìn"),
         ("lăm", "năm"),
         ("mốt", "một"),
@@ -445,13 +503,30 @@ def _inspect_raw_excel_row(
     sheet_name: str,
     left_key: str,
     pkg_id_val: str,
+    right_key: str = "",
+    right_val: str = "",
 ) -> Dict[str, Any]:
     """Đọc kiểu dữ liệu gốc trong file .xlsx (để bắt chính xác ô giá bị lưu dạng str)."""
+    if not cfg.data_path.is_dir():
+        return {}
     clean_sheet = sheet_name.strip()
     exc_prefix = cfg.ExceptionSheet or "S."
-    for xlsx_file in sorted(cfg.data_path.glob("*.xlsx")):
-        if xlsx_file.name.startswith("~$") or xlsx_file.name.startswith(exc_prefix):
-            continue
+    candidates = [
+        p
+        for p in cfg.data_path.glob("*.xlsx")
+        if not p.name.startswith("~$")
+        and not p.name.startswith(exc_prefix)
+        and not p.name.lower().endswith(".prev.xlsx")
+    ]
+    # Ưu tiên file dữ liệu chính (không mang hậu tố copy/backup/bak/old) và có thời gian cập nhật mới hơn
+    candidates.sort(
+        key=lambda p: (
+            1 if _BACKUP_FILENAME_HINT_RE.search(p.stem) else 0,
+            -(p.stat().st_mtime if p.exists() else 0.0),
+            p.name.lower(),
+        )
+    )
+    for xlsx_file in candidates:
         try:
             wb = openpyxl.load_workbook(xlsx_file, read_only=True, data_only=True)
         except Exception:
@@ -469,11 +544,21 @@ def _inspect_raw_excel_row(
             if left_key not in headers:
                 continue
             key_idx = headers.index(left_key)
+            right_idx = headers.index(right_key) if (right_key and right_key in headers) else -1
             for row in rows_iter:
                 if key_idx < len(row) and row[key_idx] is not None and str(row[key_idx]).strip() == pkg_id_val:
+                    if right_idx >= 0 and right_val:
+                        rv = str(row[right_idx]).strip() if right_idx < len(row) and row[right_idx] is not None else ""
+                        if rv != right_val:
+                            continue
                     return {headers[i]: row[i] for i in range(min(len(headers), len(row))) if headers[i]}
+        except Exception:
+            continue
         finally:
-            wb.close()
+            try:
+                wb.close()
+            except Exception:
+                pass
     return {}
 
 
@@ -582,6 +667,7 @@ def audit_package_row(
     base_url: str = "",
     model: str = "",
     include_ai: bool = True,
+    repeat_member: str = "",
 ) -> Dict[str, Any]:
     """
     Rà soát dữ liệu gói thầu đang chọn trong tab Tạo hồ sơ:
@@ -591,28 +677,50 @@ def audit_package_row(
     if not option or not package_label:
         raise ValueError("Vui lòng chọn Quy trình và Gói dữ liệu cần rà soát.")
 
+    audit_warnings: List[str] = []
     ds = DataSet(cfg)
     try:
         svc = KisorService(cfg, ds)
         opt_cfg = svc.get_option_config(option)
         sheet = opt_cfg.get("sheet", cfg.DataSheet)
         key_id = opt_cfg.get("key_id", cfg.DefaultKeyId)
-        left_key, _ = _parse_repeat_key_id(key_id)
+        left_key, right_key = _parse_repeat_key_id(key_id)
         show_fmt = (opt_cfg.get("show") or "").split("|")[0].strip()
 
         rows = ds.query(resolve_sheet_query(sheet))
-        matched_row: Optional[Dict[str, Any]] = None
+        matching_rows: List[Dict[str, Any]] = []
         for r in rows:
             lbl = safe_format(show_fmt, r) if show_fmt else ""
             raw_id = str(r.get(left_key, "")).strip()
             if package_label in (lbl, raw_id):
-                matched_row = r
-                break
+                matching_rows.append(r)
 
-        if matched_row is None:
+        if not matching_rows:
             raise ValueError(f"Không tìm thấy gói '{package_label}' trong sheet '{sheet}'.")
 
+        matched_row = matching_rows[0]
+        clean_member = (repeat_member or "").strip()
+        if right_key and len(matching_rows) > 1:
+            if clean_member:
+                specific = next(
+                    (r for r in matching_rows if str(r.get(right_key, "")).strip() == clean_member),
+                    None,
+                )
+                if specific is not None:
+                    matched_row = specific
+                else:
+                    audit_warnings.append(
+                        f"Không tìm thấy thành viên '{clean_member}' ở cột '{right_key}'; đang rà soát dòng đầu tiên của gói '{package_label}'."
+                    )
+            else:
+                first_member = str(matched_row.get(right_key, "")).strip()
+                audit_warnings.append(
+                    f"Gói '{package_label}' là quy trình Repeat có {len(matching_rows)} dòng thành viên trùng nhãn; "
+                    f"hệ thống đang rà soát dòng đầu tiên ({right_key}='{first_member}')."
+                )
+
         pkg_id_val = str(matched_row.get(left_key, "")).strip()
+        right_val = str(matched_row.get(right_key, "")).strip() if right_key else ""
     finally:
         ds.close()
 
@@ -633,11 +741,34 @@ def audit_package_row(
             else:
                 non_empty[k] = v
 
-    raw_excel_row = _inspect_raw_excel_row(cfg, sheet.split("|")[0].strip(), left_key, pkg_id_val)
+    raw_excel_row = _inspect_raw_excel_row(
+        cfg,
+        sheet.split("|")[0].strip(),
+        left_key,
+        pkg_id_val,
+        right_key=right_key or "",
+        right_val=right_val,
+    )
     issues = run_deterministic_package_audit(non_empty, raw_excel_row)
+    for w_msg in audit_warnings:
+        issues.append(
+            {
+                "severity": "info",
+                "field": right_key or left_key,
+                "message": w_msg,
+                "suggestion": "Kiểm tra thêm các thành viên còn lại nếu đây là quy trình lặp (Repeat).",
+                "source": "rule",
+            }
+        )
 
     usage_dict: Optional[Dict[str, Any]] = None
     ai_summary = ""
+    max_empty_cols_prompt = 120
+    empty_cols_truncated = len(empty_cols) > max_empty_cols_prompt
+    if include_ai and empty_cols_truncated:
+        audit_warnings.append(
+            f"Sheet có {len(empty_cols)} cột trống; chỉ gửi {max_empty_cols_prompt} cột trống đầu tiên sang AI rà soát."
+        )
 
     if include_ai:
         system_prompt = (
@@ -648,13 +779,18 @@ def audit_package_row(
             "Trả về DUY NHẤT một đối tượng JSON hợp lệ."
         )
         already_flagged = [f"- {it['field']}: {it['message']}" for it in issues]
+        empty_cols_display = ", ".join(empty_cols[:max_empty_cols_prompt]) + (
+            f" ... (+{len(empty_cols) - max_empty_cols_prompt} cột trống khác)"
+            if empty_cols_truncated
+            else ""
+        )
         user_prompt = f"""Rà soát dòng dữ liệu gói thầu '{package_label}' (Sheet: '{sheet}'):
 
 DỮ LIỆU ĐÃ NHẬP ({len(non_empty)} cột):
 {json.dumps(non_empty, ensure_ascii=False, indent=2)}
 
 CÁC CỘT ĐANG ĐỂ TRỐNG ({len(empty_cols)} cột):
-{", ".join(empty_cols[:60])}
+{empty_cols_display}
 
 CÁC LỖI ĐÃ ĐƯỢC HỆ THỐNG QUY TẮC BẮT TRƯỚC (KHÔNG LẶP LẠI):
 {chr(10).join(already_flagged) if already_flagged else "(Chưa có)"}
@@ -726,6 +862,8 @@ Hãy kiểm tra thêm:
         "sheet": sheet,
         "filled_columns_count": len(non_empty),
         "empty_columns_count": len(empty_cols),
+        "empty_columns_truncated": empty_cols_truncated,
+        "warnings": audit_warnings,
         "summary": ai_summary,
         "issues": issues,
         "usage": usage_dict,

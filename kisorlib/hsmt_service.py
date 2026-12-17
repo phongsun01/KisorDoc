@@ -29,7 +29,7 @@ from bid_core.extract import check as bid_extract_check
 from bid_core.extract import checklist as bid_checklist
 from bid_core.extract.goi import GoiDaParse, load_goi
 from bid_core.extract.kiem import save_lo
-from bid_core.extract.lo import NGAN_SACH_KY_TU, extract_dir, load_manifest, prepare
+from bid_core.extract.lo import NGAN_SACH_KY_TU, compute_lo_sha256, extract_dir, load_manifest, prepare
 from bid_core.extract.mat_hang import ranh_gioi
 from bid_core.extract.phuong_phap import PHUONG_THUC, nhan_dien
 from bid_core.extract.xuat import LOAI_CO
@@ -507,6 +507,9 @@ def extract_hsmt_batch(
         raise ValueError("Mã lô (`lo_id`) không được để trống.")
     if max_retries < 0 or max_retries > 3:
         raise ValueError("Số vòng tự sửa tối đa (`max_retries`) phải từ 0 đến 3.")
+    if max_tokens is not None:
+        max_tokens = max(512, min(int(max_tokens), 32768))
+    timeout_sec = max(5.0, min(float(timeout_sec), 300.0))
 
     goi = load_goi(p_dir)
     man = load_manifest(goi)
@@ -515,35 +518,47 @@ def extract_hsmt_batch(
         valid_ids = [x["id"] for x in man.get("lo", [])]
         raise ValueError(f"Không tìm thấy lô '{clean_lo_id}'. Danh sách lô hợp lệ: {valid_ids}")
 
+    expected_lo_sha = lo_entry.get("content_sha256") or compute_lo_sha256(goi, list(lo_entry.get("block_ids") or []))
     ed = extract_dir(goi)
     saved_llm_path = ed / "llm" / f"{clean_lo_id}.json"
     if saved_llm_path.is_file() and not force:
-        existing_data = json.loads(saved_llm_path.read_text(encoding="utf-8"))
-        saved_check = save_lo(p_dir, clean_lo_id, existing_data)
-        if saved_check.get("ok"):
-            return {
-                "ok": True,
-                "ma_tbmt": goi.ma_tbmt,
-                "lo": clean_lo_id,
-                "chunk": lo_entry["chunk"],
-                "chunk_title": CHUNK_TITLES.get(lo_entry["chunk"], lo_entry["chunk"]),
-                "skipped_cached": True,
-                "attempts": 0,
-                "save_result": saved_check,
-                "warnings": [],
-                "attempts_log": [],
-                "usage": {
-                    "provider": provider,
-                    "model": existing_data.get("model") or model,
-                    "prompt_tokens": 0,
-                    "completion_tokens": 0,
-                    "total_tokens": 0,
-                    "estimated_cost_usd": 0.0,
-                    "cost_known": True,
-                    "is_cloud": False,
-                    "latency_ms": 0,
-                },
-            }
+        try:
+            existing_data = json.loads(saved_llm_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            existing_data = None
+        if isinstance(existing_data, dict) and existing_data.get("lo_sha256") == expected_lo_sha:
+            saved_check = save_lo(p_dir, clean_lo_id, existing_data)
+            if saved_check.get("ok"):
+                cache_warnings: List[str] = []
+                bad_q = int(saved_check.get("so_quote_khong_khop") or 0)
+                unread_b = int(saved_check.get("so_khoi_chua_xac_nhan_doc") or 0)
+                if bad_q > 0:
+                    cache_warnings.append(f"Lô từ cache có {bad_q} quote chưa khớp nguyên văn (đã gắn needs_review).")
+                if unread_b > 0:
+                    cache_warnings.append(f"Lô từ cache còn {unread_b} khối chưa xác nhận đọc trong `khoi_da_doc`.")
+                return {
+                    "ok": True,
+                    "ma_tbmt": goi.ma_tbmt,
+                    "lo": clean_lo_id,
+                    "chunk": lo_entry["chunk"],
+                    "chunk_title": CHUNK_TITLES.get(lo_entry["chunk"], lo_entry["chunk"]),
+                    "skipped_cached": True,
+                    "attempts": 0,
+                    "save_result": saved_check,
+                    "warnings": cache_warnings,
+                    "attempts_log": [],
+                    "usage": {
+                        "provider": provider,
+                        "model": existing_data.get("model") or model,
+                        "prompt_tokens": 0,
+                        "completion_tokens": 0,
+                        "total_tokens": 0,
+                        "estimated_cost_usd": 0.0,
+                        "cost_known": True,
+                        "is_cloud": False,
+                        "latency_ms": 0,
+                    },
+                }
 
     lo_md_path = ed / "lo" / f"{clean_lo_id}.md"
     if not lo_md_path.is_file():
@@ -999,16 +1014,21 @@ def preview_hsmt_to_excel_fields(
     raw_fields: Dict[str, Any] = {}
     raw_conf: Dict[str, str] = {}
     notes: List[str] = []
+    sheet_col_lookup = {c.strip().lower(): c for c in sheet_columns}
 
     def _put(col_candidates: List[str], value: Any, conf: str = "high") -> None:
         if value is None:
             return
         if isinstance(value, str) and not value.strip():
             return
+        # Chỉ điền vào cột ứng viên ĐẦU TIÊN thực sự tồn tại trên sheet đích (tránh ghi trùng cùng 1 giá trị vào 2-3 cột)
         for col in col_candidates:
-            if col not in raw_fields:
-                raw_fields[col] = value
-                raw_conf[col] = conf
+            actual_col = sheet_col_lookup.get(col.strip().lower())
+            if actual_col is not None:
+                if actual_col not in raw_fields:
+                    raw_fields[actual_col] = value
+                    raw_conf[actual_col] = conf
+                return
 
     # 1. Mã TBMT, Số hiệu gói thầu, Tên gói thầu, Ngày phát hành, Quyết định phê duyệt HSMT
     ma_tbmt = (meta.get("ma_tbmt") or kq.get("ma_tbmt") or "").strip()
@@ -1049,21 +1069,39 @@ def preview_hsmt_to_excel_fields(
         pl_code = m_pl.group(1).upper()
         _put(["KHLCNT_ID", "Số KHLCNT", "Đăng tải KHLCNT"], pl_code, "high")
 
-    m_cdt = _INVESTOR_RE.search(ebdl_txt) or _INVESTOR_RE.search(search_pool)
-    if m_cdt:
-        _put(["Chủ đầu tư"], m_cdt.group(1).strip(" .;"), "high")
+    m_cdt_ebdl = _INVESTOR_RE.search(ebdl_txt)
+    m_cdt_fallback = None if m_cdt_ebdl else _INVESTOR_RE.search(wf_txt)
+    if m_cdt_ebdl:
+        _put(["Chủ đầu tư"], m_cdt_ebdl.group(1).strip(" .;"), "high")
+    elif m_cdt_fallback:
+        _put(["Chủ đầu tư"], m_cdt_fallback.group(1).strip(" .;"), "low")
+        notes.append("Chủ đầu tư được trích ngoài E-BDL (độ tin cậy thấp), vui lòng kiểm tra lại trước khi ghi.")
 
     m_addr = _INVESTOR_ADDR_RE.search(ebdl_txt) or _INVESTOR_ADDR_RE.search(search_pool)
     if m_addr:
-        _put(["Địa chỉ CĐT"], m_addr.group(1).strip(" .;"), "high")
+        _put(["Địa chỉ CĐT"], m_addr.group(1).strip(" .;"), "high" if _INVESTOR_ADDR_RE.search(ebdl_txt) else "low")
 
-    m_fund = _FUND_SOURCE_RE.search(search_pool)
+    m_fund = _FUND_SOURCE_RE.search(ebdl_txt) or _FUND_SOURCE_RE.search(search_pool)
     if m_fund:
-        _put(["Nguồn vốn gói thầu", "Nguồn vốn dự toán"], m_fund.group(1).strip(" .;"), "medium")
+        _put(
+            ["Nguồn vốn gói thầu", "Nguồn vốn dự toán"],
+            m_fund.group(1).strip(" .;"),
+            "medium" if _FUND_SOURCE_RE.search(ebdl_txt) else "low",
+        )
 
-    m_price = _PACKAGE_PRICE_RE.search(search_pool)
-    if m_price:
-        _put(["Giá gói thầu", "Tổng mức dự toán"], m_price.group(1), "medium")
+    price_ebdl_matches = [m.group(1) for m in _PACKAGE_PRICE_RE.finditer(ebdl_txt)]
+    price_all_matches = price_ebdl_matches or [m.group(1) for m in _PACKAGE_PRICE_RE.finditer(search_pool)]
+    if price_all_matches:
+        distinct_prices = list(dict.fromkeys(price_all_matches))
+        price_conf = "medium" if (price_ebdl_matches and len(distinct_prices) == 1) else "low"
+        _put(["Giá gói thầu", "Tổng mức dự toán"], distinct_prices[0], price_conf)
+        if len(distinct_prices) > 1:
+            notes.append(
+                f"Phát hiện nhiều mức giá gói thầu/dự toán khác nhau trong văn bản ({', '.join(distinct_prices[:3])}); "
+                "vui lòng kiểm tra lại Giá gói thầu."
+            )
+        elif not price_ebdl_matches:
+            notes.append("Giá gói thầu trích ngoài E-BDL (độ tin cậy thấp), vui lòng kiểm tra lại.")
 
     # 3. Hình thức LCNT, Phương thức đấu thầu, Hình thức hợp đồng, Thời gian thực hiện HĐ
     low_pool = search_pool.lower()

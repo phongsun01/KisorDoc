@@ -183,18 +183,22 @@ def count_pdf_pages_fast(pdf_bytes: bytes) -> int:
         return max(1, len(matches)) if pdf_bytes.startswith(b"%PDF") else 0
 
 
+HARD_MAX_AI_FILE_MB = 15
+HARD_MAX_AI_PDF_PAGES = 20
+
+
 def validate_ai_file_limits(
     file_path: Path | str,
-    max_file_mb: int = 15,
-    max_pdf_pages: int = 20,
+    max_file_mb: int = HARD_MAX_AI_FILE_MB,
+    max_pdf_pages: int = HARD_MAX_AI_PDF_PAGES,
 ) -> Dict[str, Any]:
-    """Kiểm tra dung lượng file và số trang PDF trước khi gửi lên AI."""
+    """Kiểm tra dung lượng file và số trang PDF trước khi gửi lên AI (luôn kẹp trần cứng phía server)."""
     p = Path(file_path)
     if not p.is_file():
         raise FileNotFoundError(f"Không tìm thấy file: {p.name}")
 
-    limit_mb = max(1, int(max_file_mb or 15))
-    limit_pages = max(1, int(max_pdf_pages or 20))
+    limit_mb = min(HARD_MAX_AI_FILE_MB, max(1, int(max_file_mb or HARD_MAX_AI_FILE_MB)))
+    limit_pages = min(HARD_MAX_AI_PDF_PAGES, max(1, int(max_pdf_pages or HARD_MAX_AI_PDF_PAGES)))
     size_bytes = p.stat().st_size
     max_bytes = limit_mb * 1024 * 1024
 

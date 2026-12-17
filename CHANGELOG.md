@@ -1,5 +1,23 @@
 # Changelog
 
+## [5.11.1] - 2026-12-17
+
+### Fixed
+- **Bóc tách & Rà soát E-HSMT (`bid_core/`, `kisorlib/hsmt_service.py` — Mục A & D):**
+  - **Bảo toàn dữ liệu người dùng khi chạy lại Tổng hợp (`A1`):** Giữ nguyên toàn bộ phần người dùng đã điền ở cả 4 sheet (`Can_xem`, `Checklist_NopThau`, `TSKT_SoSanh`, `Can_xem_lai`) và file mẫu đáp ứng `xuat_mau_hsmt`, đồng thời tự sao lưu `TSKT_SO_SANH.prev.xlsx` trước khi ghi đè.
+  - **Khóa băm nội dung lô `lo_sha256` chống dùng lại cache cũ (`A2`, `D6`):** Băm nội dung khối + cấu hình phần/lô vào `manifest.json` và `llm/<lo>.json`; tự dọn kết quả cũ sang `_stale` khi parse/chia lô lại và bắt lỗi JSON/schema hỏng trả HTTP `400` rõ ràng thay vì `500 KeyError`.
+  - **Chống chèn công thức Excel — Formula Injection (`A3`):** Khóa mọi chuỗi bắt đầu bằng `=`, `+`, `-`, `@`, `\t`, `\r` về `data_type='s'` + `quotePrefix=True` ở tất cả sheet xuất Excel và `write_msc_to_excel`.
+  - **An toàn giải nén & Parser E-HSMT (`D1`–`D14`):** Giới hạn số file/tổng dung lượng giải nén chống zip bomb, bắt lỗi zip mật khẩu và PDF webform hỏng không làm sập `/hsmt/parse`, cảnh báo khi phải đoán PDF webform hoặc mốc chương ngược thứ tự (`start > end`), chặn khớp mờ `quote` khi sai lệch chữ số và bắt buộc gắn `needs_review` cho `khop_mo`, lọc đúng khối `WF` cho cờ Mẫu 04A/01E và Checklist Mục 1 Chương III, giữ yêu cầu kỹ thuật chung (`phan_lo` trống) trong `xuat_mau_hsmt`, tối ưu bộ đệm `norm_map` + tỉa cửa sổ `_fuzzy`, tự làm mới cache `law-wiki` theo fingerprint, chuẩn hóa số nguyên/ngày/công thức không cache ở `xlsx_reader`, và chỉ map vào cột ứng viên đầu tiên có trên sheet đích.
+- **OCR Offline, PDF/Ảnh → Excel & Rà soát gói (`kisorlib/ocr_offline.py`, `kisorlib/msc_client.py`, `kisorlib/ai_extract.py`, `kisorlib/ai_client.py` — Mục B & E):**
+  - **Nhận diện PDF scan & WinRT OCR (`B1`, `B2`, `B3`, `B10`):** Nâng ngưỡng nhận diện PDF điện tử để PDF scan có chân trang số hóa vẫn được chạy WinRT OCR bổ sung, sắp xếp lấy đúng 3 ảnh diện tích lớn nhất mỗi trang, tự thu nhỏ ảnh chụp điện thoại `> 2500px` kèm xoay EXIF trước khi gọi WinRT OCR, co giãn timeout theo số trang và che lệnh PowerShell `-EncodedCommand` khi quá hạn.
+  - **An toàn ghi Excel & hậu xử lý AI (`B4`–`B9`, `B11`, `E2`–`E4`):** Kẹp trần cứng `15 MB` / `20 trang` phía server, quét tới toàn bộ `ws.max_column` khi tìm dòng trống append (không ghi đè dòng có dữ liệu ở cột sau khoảng trống header), chặn tuyệt đối các sheet hệ thống (`Config`, `Options`, `Workflow`, `S.*`), loại giá trị `bool` ở các cột định kiểu, ép `float` nguyên về `int`, cảnh báo khi cắt văn bản OCR/danh sách cột trống, đồng nhất `tỉ/tỷ`, hỗ trợ đối chiếu thành viên `Repeat` và chặn đọc tệp hệ thống nhạy cảm.
+- **Trợ lý Template, Chuẩn hóa NĐ 30 & Soát chính tả (`kisorlib/ai_template.py`, `kisorlib/docx_postprocess.py`, `kisorlib/text_migrator.py` — Mục C & E):**
+  - **Bảo toàn cấu trúc XML Word (`C1`–`C4`, `E5`–`E7`):** Không xóa đoạn trống chứa ngắt trang, ngắt section (`w:sectPr`), field hoặc bookmark; chuyển mã `TCVN3/VNI` trực tiếp trên từng `<w:t>` giữ nguyên định dạng từng run, tab và hình ảnh; giữ nguyên khoảng trắng chừa điền tay (`Số:      /QĐ-...`, `ngày     tháng     năm`) và dấu `—`; tự đặt `xml:space="preserve"`; xử lý chuẩn `mc:AlternateContent` (`Choice`/`Fallback` không đếm trùng, không đi xuyên `<w:p>` lồng trong hộp chữ); bảo vệ vùng kết quả động của Word Field (`TOC`/`REF`/`PAGE`); trả lỗi `400` thân thiện khi `.docx` hỏng.
+  - **Khóa an toàn Template, NĐ 30 & Từ điển chính tả (`C5`–`C8`, `C10`–`C16`):** Chặn `convert-save` khi lỗi cú pháp Jinja2, `0` thay thế hoặc lệch `expected_source_sha256`; từ chối khi trùng tên template ở nhiều thư mục con; duyệt cả Header/Footer, bảng lồng và khử trùng ô gộp; kiểm tra kế thừa font qua Style, cỡ chữ `< 13pt` và lề riêng cho trang ngang A4; mở rộng âm tiết địa danh Tây Nguyên (`Đắk Lắk`, `Krông Ana`, `Ia Grai`...), thêm bộ lọc ngữ cảnh cho `common_typos` và tích hợp `office_terms.txt`.
+- **Chống CSRF trên API Loopback & Mở rộng bộ kiểm thử (`api.py`, `desktop/`, `tests/`, `pytest.ini` — `C9`, `B12`, `D15`):**
+  - Chặn các request từ trình duyệt bên ngoài có `Origin` không tin cậy, `Sec-Fetch-Site: cross-site` hoặc `Referer` lạ vào `127.0.0.1:8000` (`403`), vẫn tương thích hoàn toàn với Tauri Desktop (`reqwest` / `tauri://localhost`) và CLI nội bộ.
+  - Bổ sung `pytest.ini` (`testpaths = tests`) và 11 nhóm unit/integration test mới (tổng **338 pytest pass**).
+
 ## [5.11.0] - 2026-12-16
 
 ### Added

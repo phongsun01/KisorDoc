@@ -33,6 +33,7 @@ from datetime import datetime
 from enum import Enum
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
 
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -68,14 +69,82 @@ app = FastAPI(
     redoc_url="/redoc",
 )
 
-# CORS — cho phép web app khác gọi từ localhost
+# CORS — chỉ cho phép frontend cục bộ
+_CONFIGURED_CORS_ORIGINS = [
+    o.strip()
+    for o in os.environ.get("CORS_ORIGINS", "http://localhost:3000,http://localhost:5173").split(",")
+    if o.strip()
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=os.environ.get("CORS_ORIGINS", "http://localhost:3000,http://localhost:5173").split(","),
+    allow_origins=_CONFIGURED_CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+_TRUSTED_WEBVIEW_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]", "tauri.localhost"}
+
+
+def _is_trusted_local_origin(origin_or_referer: str) -> bool:
+    """Chỉ chấp nhận Origin/Referer từ localhost, 127.0.0.1, ::1, tauri://localhost hoặc danh sách CORS_ORIGINS."""
+    val = (origin_or_referer or "").strip()
+    if not val or val.lower() == "null":
+        return False
+    if val in _CONFIGURED_CORS_ORIGINS:
+        return True
+    try:
+        parsed = urlparse(val)
+    except Exception:
+        return False
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    if scheme == "tauri" and host == "localhost":
+        return True
+    if scheme in ("http", "https") and host in _TRUSTED_WEBVIEW_HOSTS:
+        return True
+    return False
+
+
+def _verify_csrf_headers(request: Request) -> None:
+    """
+    Chống trang web lạ mở trong trình duyệt gọi lén (CSRF / Drive-by POST) vào 127.0.0.1:8000:
+    - Tauri Rust (reqwest), CLI nội bộ, TestClient: không gửi Origin / Sec-Fetch-Site -> hợp lệ.
+    - Trình duyệt web từ domain ngoài hoặc sandbox/file://: gửi Sec-Fetch-Site=cross-site hoặc Origin lạ/null -> chặn 403.
+    """
+    origin = request.headers.get("origin")
+    sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+    referer = request.headers.get("referer")
+
+    if origin is not None and not _is_trusted_local_origin(origin):
+        raise HTTPException(
+            status_code=403,
+            detail=f"Từ chối yêu cầu từ Origin không tin cậy ('{origin}') để bảo vệ dữ liệu cục bộ (CSRF).",
+        )
+
+    if sec_fetch_site == "cross-site":
+        if not (origin and _is_trusted_local_origin(origin)):
+            raise HTTPException(
+                status_code=403,
+                detail="Từ chối yêu cầu cross-site từ trình duyệt bên ngoài vào API cục bộ (CSRF).",
+            )
+
+    if origin is None and referer is not None and not _is_trusted_local_origin(referer):
+        raise HTTPException(
+            status_code=403,
+            detail="Từ chối yêu cầu có Referer từ trang web bên ngoài (CSRF).",
+        )
+
+
+@app.middleware("http")
+async def csrf_protection_middleware(request: Request, call_next):
+    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        try:
+            _verify_csrf_headers(request)
+        except HTTPException as exc:
+            return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+    return await call_next(request)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -716,6 +785,8 @@ def _require_loopback(request: Request) -> None:
             status_code=403,
             detail="Chỉ cho phép truy cập cấu hình từ localhost (127.0.0.1)",
         )
+    if hasattr(request, "headers") and request.headers is not None:
+        _verify_csrf_headers(request)
 
 
 class ProjectConfigPayload(BaseModel):
@@ -1117,6 +1188,7 @@ class AiAuditPackageRequest(BaseModel):
     base_url:      str = ""
     model:         str = ""
     include_ai:    bool = True
+    repeat_member: str = ""
 
 
 @app.get("/ai/ocr-status", tags=["ai"])
@@ -1140,9 +1212,12 @@ def api_ai_extract_to_excel_preview(
     """Đọc PDF/Ảnh hồ sơ bằng AI Vision hoặc Offline OCR và map sang cột Excel (chỉ loopback)."""
     _require_loopback(request)
     try:
+        from kisorlib.ai_client import HARD_MAX_AI_FILE_MB, HARD_MAX_AI_PDF_PAGES
         from kisorlib.ai_extract import extract_document_to_row
 
         cfg = load_config()
+        safe_mb = min(HARD_MAX_AI_FILE_MB, max(1, int(body.max_file_mb or HARD_MAX_AI_FILE_MB)))
+        safe_pages = min(HARD_MAX_AI_PDF_PAGES, max(1, int(body.max_pdf_pages or HARD_MAX_AI_PDF_PAGES)))
         return extract_document_to_row(
             cfg=cfg,
             file_path=body.file_path,
@@ -1153,8 +1228,8 @@ def api_ai_extract_to_excel_preview(
             base_url=body.base_url,
             model=body.model,
             extract_mode=body.extract_mode,
-            max_file_mb=body.max_file_mb,
-            max_pdf_pages=body.max_pdf_pages,
+            max_file_mb=safe_mb,
+            max_pdf_pages=safe_pages,
         )
     except (ValueError, FileNotFoundError) as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -1187,6 +1262,7 @@ def api_ai_audit_package(
             base_url=body.base_url,
             model=body.model,
             include_ai=body.include_ai,
+            repeat_member=body.repeat_member,
         )
     except (ValueError, FileNotFoundError) as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -1239,10 +1315,12 @@ class AiTemplateConvertPreviewRequest(BaseModel):
 
 
 class AiTemplateConvertSaveRequest(BaseModel):
-    source_docx_path: str
-    output_docx_path: str
-    replacements:     List[AiTemplatePatchItem]
-    overwrite:        bool = False
+    source_docx_path:       str
+    output_docx_path:       str
+    replacements:           List[AiTemplatePatchItem]
+    overwrite:              bool = False
+    expected_source_sha256: str = ""
+    require_valid_syntax:   bool = True
 
 
 @app.post("/ai/template/diagnose", tags=["ai-template"])
@@ -1254,6 +1332,7 @@ def api_ai_template_diagnose(
     """Chẩn đoán lỗi cú pháp Jinja2/docxtpl hoặc biến sai tên trong template .docx (mặc định schema_only=True)."""
     _require_loopback(request)
     try:
+        from kisorlib.ai_client import HARD_MAX_AI_FILE_MB
         from kisorlib.ai_template import diagnose_template_error
 
         cfg = load_config()
@@ -1269,7 +1348,7 @@ def api_ai_template_diagnose(
             api_key=x_ai_api_key or "",
             base_url=body.base_url,
             model=body.model,
-            max_file_mb=body.max_file_mb,
+            max_file_mb=min(HARD_MAX_AI_FILE_MB, max(1, int(body.max_file_mb or HARD_MAX_AI_FILE_MB))),
         )
     except (ValueError, FileNotFoundError) as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -1315,6 +1394,7 @@ def api_ai_template_convert_preview(
     """Đọc file .docx mẫu có dữ liệu cứng và gợi ý danh sách thay thế sang biến {{...}} của KisorDoc."""
     _require_loopback(request)
     try:
+        from kisorlib.ai_client import HARD_MAX_AI_FILE_MB
         from kisorlib.ai_template import convert_docx_to_template_preview
 
         cfg = load_config()
@@ -1326,7 +1406,7 @@ def api_ai_template_convert_preview(
             api_key=x_ai_api_key or "",
             base_url=body.base_url,
             model=body.model,
-            max_file_mb=body.max_file_mb,
+            max_file_mb=min(HARD_MAX_AI_FILE_MB, max(1, int(body.max_file_mb or HARD_MAX_AI_FILE_MB))),
         )
     except (ValueError, FileNotFoundError) as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -1352,6 +1432,8 @@ def api_ai_template_convert_save(body: AiTemplateConvertSaveRequest, request: Re
             output_docx_path=body.output_docx_path,
             replacements=[{"old_text": r.old_text, "new_text": r.new_text} for r in body.replacements],
             overwrite=body.overwrite,
+            expected_source_sha256=body.expected_source_sha256,
+            require_valid_syntax=body.require_valid_syntax,
         )
     except (ValueError, FileNotFoundError) as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -1375,6 +1457,7 @@ class DocxNd30ApplyRequest(BaseModel):
     fix_font_tnr:     bool = True
     clean_whitespace: bool = True
     expected_sha256:  str = ""
+    replace_em_dash:  bool = False
 
 
 class DocxSpellcheckRequest(BaseModel):
@@ -1419,6 +1502,7 @@ def api_docx_nd30_apply(body: DocxNd30ApplyRequest, request: Request):
             fix_font_tnr=body.fix_font_tnr,
             clean_whitespace=body.clean_whitespace,
             expected_sha256=body.expected_sha256,
+            replace_em_dash=body.replace_em_dash,
         )
     except (ValueError, FileNotFoundError) as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -1437,6 +1521,7 @@ def api_docx_spellcheck(
     """Soát chính tả 2 lớp cho .docx: Lớp 1 offline (từ điển + âm tiết + lặp từ), Lớp 2 AI tùy chọn."""
     _require_loopback(request)
     try:
+        from kisorlib.ai_client import HARD_MAX_AI_FILE_MB
         from kisorlib.docx_postprocess import spellcheck_docx
 
         cfg = load_config()
@@ -1448,7 +1533,7 @@ def api_docx_spellcheck(
             api_key=x_ai_api_key or "",
             base_url=body.base_url,
             model=body.model,
-            max_file_mb=body.max_file_mb,
+            max_file_mb=min(HARD_MAX_AI_FILE_MB, max(1, int(body.max_file_mb or HARD_MAX_AI_FILE_MB))),
         )
     except (ValueError, FileNotFoundError) as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -1560,6 +1645,10 @@ def api_hsmt_extract_batch(
     try:
         from kisorlib.hsmt_service import extract_hsmt_batch
 
+        safe_max_tokens = (
+            max(512, min(int(body.max_tokens), 32768)) if body.max_tokens is not None else None
+        )
+        safe_timeout = max(5.0, min(float(body.timeout_sec or 180.0), 300.0))
         return extract_hsmt_batch(
             pkg_dir=body.pkg_dir,
             lo_id=body.lo,
@@ -1569,8 +1658,8 @@ def api_hsmt_extract_batch(
             model=body.model,
             max_retries=body.max_retries,
             force=body.force,
-            max_tokens=body.max_tokens,
-            timeout_sec=body.timeout_sec,
+            max_tokens=safe_max_tokens,
+            timeout_sec=safe_timeout,
         )
     except (ValueError, FileNotFoundError) as exc:
         raise HTTPException(status_code=400, detail=str(exc))

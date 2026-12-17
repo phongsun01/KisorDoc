@@ -27,6 +27,10 @@
       "type": "string",
       "description": "Model chạy bước trích (ghi để chấm golden set)"
     },
+    "lo_sha256": {
+      "type": "string",
+      "description": "SHA-256 nội dung lô tại thời điểm trích xuất (chống dùng lại cache cũ sau khi parse/chia lô lại)"
+    },
     "khoi_da_doc": {
       "type": "array",
       "items": {

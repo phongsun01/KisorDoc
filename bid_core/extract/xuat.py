@@ -11,9 +11,10 @@ Cột "Đề xuất chào" và "Đánh giá" để trống cho nhà thầu đi�
 from __future__ import annotations
 
 import re
+import shutil
 from pathlib import Path
 
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 from openpyxl.comments import Comment
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
@@ -51,6 +52,97 @@ _HDR_FILL = PatternFill("solid", fgColor="1F4E78")
 _HDR_FONT = Font(bold=True, color="FFFFFF")
 _WRAP = Alignment(vertical="top", wrap_text=True)
 _FILL = {"chan": "F8CBAD", "can_xem": "FFF2CC", "tham_khao": "E2EFDA", "review": "FCE4D6"}
+_FORMULA_DANGER_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _safe_append(ws, row_values: list) -> None:
+    """Ghi 1 dòng vào worksheet và khóa các ô chuỗi bắt đầu bằng =, +, -, @, tab, CR để chống Formula Injection."""
+    if not row_values:
+        ws.append([])
+        return
+    r_idx = ws.max_row + 1
+    if ws.max_row == 1 and ws.max_column == 1 and ws.cell(row=1, column=1).value is None:
+        r_idx = 1
+    for c_idx, val in enumerate(row_values, 1):
+        cell = ws.cell(row=r_idx, column=c_idx)
+        if isinstance(val, str):
+            stripped = val.lstrip(" ")
+            if val.startswith(_FORMULA_DANGER_PREFIXES) or stripped.startswith(_FORMULA_DANGER_PREFIXES):
+                cell.value = val
+                cell.data_type = "s"
+                cell.quotePrefix = True
+                continue
+        cell.value = val
+
+
+def _norm_key_part(v: object) -> str:
+    if v is None:
+        return ""
+    return re.sub(r"\s+", " ", str(v)).strip()
+
+
+def _next_unique_key(seen: dict[str, int], raw_key: str) -> str:
+    seen[raw_key] = seen.get(raw_key, 0) + 1
+    return raw_key if seen[raw_key] == 1 else f"{raw_key}#{seen[raw_key]}"
+
+
+def _doc_du_lieu_nguoi_dung(path: Path) -> dict[str, dict]:
+    """Đọc lại toàn bộ phần người dùng đã điền trong `TSKT_SO_SANH.xlsx` cũ (Checklist, TSKT_SoSanh, Can_xem_lai)."""
+    saved: dict[str, dict] = {"checklist": {}, "tskt": {}, "can_xem_lai": {}, "has_any": False}
+    if not path.is_file():
+        return saved
+    try:
+        wb = load_workbook(path, read_only=True, data_only=True)
+    except Exception:
+        return saved
+    try:
+        if "Checklist_NopThau" in wb.sheetnames:
+            seen: dict[str, int] = {}
+            for r in wb["Checklist_NopThau"].iter_rows(min_row=2, values_only=True):
+                if not r or len(r) < 9:
+                    continue
+                key = _next_unique_key(
+                    seen,
+                    f"{_norm_key_part(r[0])}|{_norm_key_part(r[3])}|{_norm_key_part(r[4])}",
+                )
+                phu_trach = "" if r[6] is None else str(r[6]).strip()
+                trang_thai = "" if r[7] is None else str(r[7]).strip()
+                han = "" if r[8] is None else str(r[8]).strip()
+                if phu_trach or (trang_thai and trang_thai != "[ ]") or han:
+                    saved["checklist"][key] = (phu_trach, trang_thai or "[ ]", han)
+                    saved["has_any"] = True
+
+        if "TSKT_SoSanh" in wb.sheetnames:
+            seen = {}
+            for r in wb["TSKT_SoSanh"].iter_rows(min_row=2, values_only=True):
+                if not r or len(r) < 14:
+                    continue
+                key = _next_unique_key(
+                    seen,
+                    f"{_norm_key_part(r[13])}|{_norm_key_part(r[5])}|{_norm_key_part(r[9])}",
+                )
+                de_xuat = "" if r[11] is None else str(r[11]).strip()
+                danh_gia = "" if r[12] is None else str(r[12]).strip()
+                if de_xuat or danh_gia:
+                    saved["tskt"][key] = (de_xuat, danh_gia)
+                    saved["has_any"] = True
+
+        if "Can_xem_lai" in wb.sheetnames:
+            seen = {}
+            for r in wb["Can_xem_lai"].iter_rows(min_row=2, values_only=True):
+                if not r or len(r) < 8:
+                    continue
+                key = _next_unique_key(
+                    seen,
+                    f"{_norm_key_part(r[0])}|{_norm_key_part(r[2])}|{_norm_key_part(r[4])}",
+                )
+                qd = "" if r[7] is None else str(r[7]).strip()
+                if qd:
+                    saved["can_xem_lai"][key] = qd
+                    saved["has_any"] = True
+    finally:
+        wb.close()
+    return saved
 
 
 
@@ -62,7 +154,7 @@ def _khoi_co(c: dict) -> str:
 def _sheet(wb: Workbook, title: str, header: list[str], widths: list[int], first: bool = False):
     ws = wb.active if first else wb.create_sheet(title)
     ws.title = title
-    ws.append(header)
+    _safe_append(ws, header)
     for i, w in enumerate(widths, 1):
         c = ws.cell(row=1, column=i)
         c.fill, c.font = _HDR_FILL, _HDR_FONT
@@ -152,15 +244,15 @@ def _sheet_can_xem(wb: Workbook, kq: dict, co: list[dict], qd_cu: dict[str, str]
     tieu_de = f"CẦN XEM: {len(rows)} dòng. Chỉ cần duyệt các dòng dưới đây và ghi quyết định ở cột cuối."
     if pp:
         tieu_de += f" Phương pháp đánh giá (code đọc từ E-BDL): {pp['mo_ta']}."
-    ws.append([tieu_de])
-    ws.append([("Các sheet khác là bảng đầy đủ để tra cứu: mọi dòng ở đó đã khớp nguyên văn HSMT, trừ dòng tô "
-                "màu cam. Khối ưu tiên thấp nằm ở sheet Can_xem_lai, xem khi có thời gian. Cột cuối ghi: Đúng / Sai / "
-                "\"Sửa: ...\" / \"Hỏi CĐT: ...\"; chưa chắc thì để trống. Cột J là mã dòng của code, đừng sửa: chạy lại "
-                "bảng thì quyết định đã ghi được giữ theo mã này.")])
+    _safe_append(ws, [tieu_de])
+    _safe_append(ws, [("Các sheet khác là bảng đầy đủ để tra cứu: mọi dòng ở đó đã khớp nguyên văn HSMT, trừ dòng tô "
+                       "màu cam. Khối ưu tiên thấp nằm ở sheet Can_xem_lai, xem khi có thời gian. Cột cuối ghi: Đúng / Sai / "
+                       "\"Sửa: ...\" / \"Hỏi CĐT: ...\"; chưa chắc thì để trống. Cột J là mã dòng của code, đừng sửa: chạy lại "
+                       "bảng thì quyết định đã ghi được giữ theo mã này.")])
     ws["A1"].font = Font(bold=True, size=13)
     header = ["STT", "Loại việc", "Mức / Ưu tiên", "Nội dung cần xem", "Nguyên văn E-HSMT", "Nguồn [block_id]",
               "Vì sao cần xem", "Gợi ý xử lý / câu hỏi làm rõ", "Quyết định của người duyệt", "Mã dòng (code)"]
-    ws.append(header)
+    _safe_append(ws, header)
     for i, w in enumerate([6, 18, 12, 36, 56, 28, 44, 44, 30, 14], 1):
         c = ws.cell(row=3, column=i)
         c.fill, c.font = _HDR_FILL, _HDR_FONT
@@ -172,7 +264,7 @@ def _sheet_can_xem(wb: Workbook, kq: dict, co: list[dict], qd_cu: dict[str, str]
         if seen[r[0]] > 1:
             r[0] = f"{r[0]}#{seen[r[0]]}"
     for i, r in enumerate(rows, 1):
-        ws.append([i, *r[1:-1], qd_cu.get(r[0], ""), r[0]])
+        _safe_append(ws, [i, *r[1:-1], qd_cu.get(r[0], ""), r[0]])
         for c in ws[ws.max_row]:
             c.alignment = _WRAP
             c.fill = PatternFill("solid", fgColor=_FILL[r[-1]])
@@ -188,6 +280,11 @@ def _sheet_can_xem(wb: Workbook, kq: dict, co: list[dict], qd_cu: dict[str, str]
 
 def xuat_tskt_so_sanh(goi: GoiDaParse, kq: dict, co: list[dict], path: Path) -> Path:
     qd_cu = {q["ma"]: q["o"] for q in doc_quyet_dinh(path)}  # giữ quyết định đã ghi ở bảng trước
+    du_lieu_cu = _doc_du_lieu_nguoi_dung(path)
+    if path.is_file() and (qd_cu or du_lieu_cu.get("has_any")):
+        backup_path = path.with_name(f"{path.stem}.prev{path.suffix}")
+        shutil.copy2(path, backup_path)
+
     wb = Workbook()
     _sheet_can_xem(wb, kq, co, qd_cu)
     # 1. Checklist
@@ -195,10 +292,18 @@ def xuat_tskt_so_sanh(goi: GoiDaParse, kq: dict, co: list[dict], path: Path) -> 
                 ["Tầng", "Hạng mục hồ sơ / yêu cầu", "Hình thức nộp", "Nguồn (E-HSMT)", "Yêu cầu nguyên văn",
                  "Tài liệu cần có", "Phụ trách", "Trạng thái", "Hạn", "Mã YC", "Cần xem lại", "Nguồn dòng"],
                 [24, 44, 18, 30, 52, 30, 14, 12, 12, 10, 10, 14])
+    seen_cl: dict[str, int] = {}
     for r in checklist.lap(goi, kq):
-        ws.append([TANG[r["tang"]], r["noi_dung"], HINH_THUC.get(r["hinh_thuc_nop"] or "", ""),
-                   f"{r['nguon']} [{r['block_id']}]", r["quote"], "; ".join(r["tai_lieu_yeu_cau"]),
-                   "", "[ ]", "", r["id"], "Có" if r["needs_review"] else "", r["nguon_dong"]])
+        tang_lbl = TANG[r["tang"]]
+        nguon_lbl = f"{r['nguon']} [{r['block_id']}]"
+        cl_key = _next_unique_key(
+            seen_cl,
+            f"{_norm_key_part(tang_lbl)}|{_norm_key_part(nguon_lbl)}|{_norm_key_part(r['quote'])}",
+        )
+        phu_trach, trang_thai, han = du_lieu_cu["checklist"].get(cl_key, ("", "[ ]", ""))
+        _safe_append(ws, [tang_lbl, r["noi_dung"], HINH_THUC.get(r["hinh_thuc_nop"] or "", ""),
+                          nguon_lbl, r["quote"], "; ".join(r["tai_lieu_yeu_cau"]),
+                          phu_trach, trang_thai, han, r["id"], "Có" if r["needs_review"] else "", r["nguon_dong"]])
     _finish(ws)
     # 2. Audit
     ws = _sheet(wb, "Audit_LamRo_HSMT",
@@ -210,10 +315,10 @@ def xuat_tskt_so_sanh(goi: GoiDaParse, kq: dict, co: list[dict], path: Path) -> 
             f"{x['trich_dan']} ({x['trang_thai'] or 'chưa kiểm'}): {x['nguyen_van'][:700]}"
             + (f"\n[sửa đổi: {', '.join(x['sua_doi'])}]" if x.get("sua_doi") else "")
             for x in c["can_cu"]) or "Chưa có căn cứ đã kiểm"
-        ws.append([i, MUC_MO_TA[c["muc"]], LOAI_CO.get(c["loai_co"], c["loai_co"]), c["giai_thich"],
-                   f"{c['quote'][:600]}\n— {c['nguon']} [{_khoi_co(c)}]", can_cu, c["de_xuat_lam_ro"],
-                   "Có" if c["can_cu_da_kiem"] else "Chưa", "LLM" if c["nguon_co"] == "llm" else "Luật tất định",
-                   c["muc"]])
+        _safe_append(ws, [i, MUC_MO_TA[c["muc"]], LOAI_CO.get(c["loai_co"], c["loai_co"]), c["giai_thich"],
+                          f"{c['quote'][:600]}\n— {c['nguon']} [{_khoi_co(c)}]", can_cu, c["de_xuat_lam_ro"],
+                          "Có" if c["can_cu_da_kiem"] else "Chưa", "LLM" if c["nguon_co"] == "llm" else "Luật tất định",
+                          c["muc"]])
     _finish(ws, fill_col=9)
     ws.column_dimensions["J"].hidden = True
     # 3. TSKT_SoSanh
@@ -224,16 +329,23 @@ def xuat_tskt_so_sanh(goi: GoiDaParse, kq: dict, co: list[dict], path: Path) -> 
                  "Đánh giá (Đạt / Chấp nhận được / Không đạt) & Ghi chú", "block_id", "Kiểm quote",
                  "Giá trị chuẩn hóa (code)"],
                 [6, 15, 26, 16, 20, 30, 10, 22, 9, 46, 30, 34, 26, 10, 11, 20])
-    for i, r in enumerate(_dong_tskt(goi, kq), 1):
-        ws.append([i, r["ma_phan"], r["ten_phan"], r["nhom"], r["nhom_phu"], r["tham_so"], r["toan_tu"],
-                   r["gia_tri"], r["don_vi"], r["nguyen_van"], r["nguon"], "", "", r["block_id"], r["kiem"],
-                   r["chuan_hoa"]])
+    seen_tskt: dict[str, int] = {}
+    dong_tskt_list = _dong_tskt(goi, kq)
+    for i, r in enumerate(dong_tskt_list, 1):
+        tskt_key = _next_unique_key(
+            seen_tskt,
+            f"{_norm_key_part(r['block_id'])}|{_norm_key_part(r['tham_so'])}|{_norm_key_part(r['nguyen_van'])}",
+        )
+        de_xuat, danh_gia = du_lieu_cu["tskt"].get(tskt_key, ("", ""))
+        _safe_append(ws, [i, r["ma_phan"], r["ten_phan"], r["nhom"], r["nhom_phu"], r["tham_so"], r["toan_tu"],
+                          r["gia_tri"], r["don_vi"], r["nguyen_van"], r["nguon"], de_xuat, danh_gia,
+                          r["block_id"], r["kiem"], r["chuan_hoa"]])
     if ws.max_row > 1:
         dv = DataValidation(type="list", formula1='"' + ",".join(DANH_GIA) + '"', allow_blank=True)
         ws.add_data_validation(dv)
         dv.add(f"M2:M{ws.max_row}")
     _finish(ws)
-    review = {r["block_id"] for r in _dong_tskt(goi, kq) if r["yc"]["needs_review"] or r["kiem"] == "khong_khop"}
+    review = {r["block_id"] for r in dong_tskt_list if r["yc"]["needs_review"] or r["kiem"] != "khop"}
     for row in ws.iter_rows(min_row=2):
         if row[13].value in review:
             for c in row:
@@ -243,21 +355,31 @@ def xuat_tskt_so_sanh(goi: GoiDaParse, kq: dict, co: list[dict], path: Path) -> 
     ws = _sheet(wb, "Can_xem_lai", ["Loại", "Ưu tiên", "block_id", "Nguồn", "Nội dung / quote", "Lý do", "Mã YC",
                                     "Quyết định của người duyệt"],
                 [16, 10, 10, 30, 60, 46, 10, 30])
+    seen_cxl: dict[str, int] = {}
     for yc in kq["yeu_cau"]:
         if yc["needs_review"]:
-            ws.append(["Yêu cầu cần duyệt", "cao", yc["block_id"], yc.get("nguon", ""), yc["quote"],
-                       "; ".join(yc["ly_do_xem_lai"]), yc["id"], ""])
+            cxl_key = _next_unique_key(
+                seen_cxl,
+                f"Yêu cầu cần duyệt|{_norm_key_part(yc['block_id'])}|{_norm_key_part(yc['quote'])}",
+            )
+            _safe_append(ws, ["Yêu cầu cần duyệt", "cao", yc["block_id"], yc.get("nguon", ""), yc["quote"],
+                              "; ".join(yc["ly_do_xem_lai"]), yc["id"], du_lieu_cu["can_xem_lai"].get(cxl_key, "")])
     for h in kq["hang_doi_duyet"]:
-        ws.append(["Khối chưa gắn yêu cầu", h["uu_tien"], h["block_id"], h["nguon"], h["van_ban"], h["ly_do"], "", ""])
+        cxl_key = _next_unique_key(
+            seen_cxl,
+            f"Khối chưa gắn yêu cầu|{_norm_key_part(h['block_id'])}|{_norm_key_part(h['van_ban'])}",
+        )
+        _safe_append(ws, ["Khối chưa gắn yêu cầu", h["uu_tien"], h["block_id"], h["nguon"], h["van_ban"],
+                          h["ly_do"], "", du_lieu_cu["can_xem_lai"].get(cxl_key, "")])
     _finish(ws)
     # 5. Yeu_cau (đầy đủ)
     ws = _sheet(wb, "Yeu_cau", ["Mã YC", "block_id", "Chunk", "Nhóm", "Loại", "Tiêu chí", "Tầng", "Phần/lô",
                                 "Nội dung", "Quote", "Kiểm quote", "Điểm khớp", "Nguồn", "Độ tin cậy", "Cần xem lại"],
                 [10, 10, 22, 18, 18, 12, 18, 14, 44, 52, 11, 9, 30, 9, 9])
     for yc in kq["yeu_cau"]:
-        ws.append([yc["id"], yc["block_id"], yc.get("chunk"), yc["nhom"], yc["loai"], yc.get("loai_tieu_chi"),
-                   yc.get("tang_checklist"), yc.get("phan_lo"), yc["noi_dung"], yc["quote"], yc["trang_thai_quote"],
-                   yc["diem_khop"], yc.get("nguon"), yc.get("do_tin_cay"), "Có" if yc["needs_review"] else ""])
+        _safe_append(ws, [yc["id"], yc["block_id"], yc.get("chunk"), yc["nhom"], yc["loai"], yc.get("loai_tieu_chi"),
+                          yc.get("tang_checklist"), yc.get("phan_lo"), yc["noi_dung"], yc["quote"], yc["trang_thai_quote"],
+                          yc["diem_khop"], yc.get("nguon"), yc.get("do_tin_cay"), "Có" if yc["needs_review"] else ""])
     _finish(ws)
     path.parent.mkdir(parents=True, exist_ok=True)
     for w in wb.worksheets[1:]:
@@ -321,6 +443,29 @@ def tim_mau_dap_ung(goi: GoiDaParse) -> dict | None:
     return None
 
 
+def _doc_mau_cu(path: Path) -> dict[str, tuple[str, str]]:
+    """Đọc lại cột nhà thầu đã điền (cột C, D) trong file mẫu đáp ứng trước đó."""
+    saved: dict[str, tuple[str, str]] = {}
+    if not path.is_file():
+        return saved
+    try:
+        wb = load_workbook(path, read_only=True, data_only=True)
+        ws = wb.active
+        seen: dict[str, int] = {}
+        for r in ws.iter_rows(min_row=1, values_only=True):
+            if not r or len(r) < 4 or not isinstance(r[0], int):
+                continue
+            key = _next_unique_key(seen, _norm_key_part(r[1]))
+            c3 = "" if r[2] is None else str(r[2]).strip()
+            c4 = "" if r[3] is None else str(r[3]).strip()
+            if c3 or c4:
+                saved[key] = (c3, c4)
+        wb.close()
+    except Exception:
+        pass
+    return saved
+
+
 def xuat_mau_hsmt(goi: GoiDaParse, kq: dict, mau: dict, out_dir: Path) -> list[Path]:
     """Mỗi phần/lô một file theo bố cục mẫu của HSMT; cột E-HSMT điền nguyên văn, cột E-HSDT để trống."""
     ten = _ten_phan(goi)
@@ -329,32 +474,36 @@ def xuat_mau_hsmt(goi: GoiDaParse, kq: dict, mau: dict, out_dir: Path) -> list[P
     slug = (re.sub(r"\W+", "", mau["ten_mau"].replace("Mẫu số", "Mau")) if mau["ten_mau"].startswith("Mẫu số")
             else "Bang_dap_ung")
     for ma in phans:
+        # Bao gồm cả yêu cầu chung / yêu cầu chưa gắn mã phần (`not y.get("phan_lo")`) để không bị sót khỏi mọi file phần
         yc_phan = [y for y in kq["yeu_cau"] if y["nhom"] in NHOM_KY_THUAT
-                   and (not ma or y.get("phan_lo") == ma)
+                   and (not ma or not y.get("phan_lo") or y.get("phan_lo") == ma)
                    and y.get("chunk") in ("04_chuong_v_yeu_cau_chung", "05_chuong_v_tskt")]
-        if ma and not any(y.get("phan_lo") == ma for y in yc_phan):
+        if not yc_phan:
             continue
+        p = out_dir / f"{slug}_{ma or 'goi'}.xlsx"
+        mau_cu = _doc_mau_cu(p)
         wb = Workbook()
         ws = wb.active
         ws.title = slug[:31]
-        ws.append([f"{mau['ten_mau']} — bản nháp do bid-assistant sinh, nhà thầu kiểm lại trước khi nộp"])
-        ws.append([mau["tieu_de"]])
-        ws.append(["Tên Nhà thầu: ..........................................................."])
+        _safe_append(ws, [f"{mau['ten_mau']} — bản nháp do bid-assistant sinh, nhà thầu kiểm lại trước khi nộp"])
+        _safe_append(ws, [mau["tieu_de"]])
+        _safe_append(ws, ["Tên Nhà thầu: ..........................................................."])
         if ma:
-            ws.append([f"Phần/lô: {ma} {ten.get(ma, '')}".strip()])
-        ws.append([])
+            _safe_append(ws, [f"Phần/lô: {ma} {ten.get(ma, '')}".strip()])
+        _safe_append(ws, [])
         hdr_rows = []
         if mau["thong_tin_chung"]:
-            ws.append(["1. Thông tin chung về kỹ thuật:"])
-            ws.append(["STT", "Nội dung", "Thông tin chi tiết"])
+            _safe_append(ws, ["1. Thông tin chung về kỹ thuật:"])
+            _safe_append(ws, ["STT", "Nội dung", "Thông tin chi tiết"])
             hdr_rows.append(ws.max_row)
             for stt, nd in mau["thong_tin_chung"]:
-                ws.append([stt, nd, ten.get(ma, "") if "tên hàng hóa" in nd.lower() else ""])
-            ws.append([])
-            ws.append(["2. Đáp ứng tiêu chuẩn kĩ thuật chi tiết"])
-        ws.append(mau["cot"])
+                _safe_append(ws, [stt, nd, ten.get(ma, "") if "tên hàng hóa" in nd.lower() else ""])
+            _safe_append(ws, [])
+            _safe_append(ws, ["2. Đáp ứng tiêu chuẩn kĩ thuật chi tiết"])
+        _safe_append(ws, mau["cot"])
         hdr_rows.append(ws.max_row)
         stt = 0
+        seen_mau: dict[str, int] = {}
         for nhom in NHOM_KY_THUAT:
             # Mỗi dòng HSMT (block_id) một dòng mẫu, ghi nguyên văn cả dòng; các yêu cầu nguyên tử tách từ cùng
             # một dòng gộp lại trong ghi chú.
@@ -364,17 +513,26 @@ def xuat_mau_hsmt(goi: GoiDaParse, kq: dict, mau: dict, out_dir: Path) -> list[P
                     theo_khoi.setdefault(y["block_id"], []).append(y)
             if not theo_khoi:
                 continue
-            ws.append(["", NHAN_21C[nhom]])
+            _safe_append(ws, ["", NHAN_21C[nhom]])
             ws.cell(row=ws.max_row, column=2).font = Font(bold=True)
             for bid, ys in theo_khoi.items():
                 stt += 1
                 k = goi.khoi.get(bid)
-                ws.append([stt, k.van_ban if k else ys[0]["quote"], "", ""])
+                vb = k.van_ban if k else ys[0]["quote"]
+                m_key = _next_unique_key(seen_mau, _norm_key_part(vb))
+                old_c3, old_c4 = mau_cu.get(m_key, ("", ""))
+                _safe_append(ws, [stt, vb, old_c3, old_c4])
                 c = ws.cell(row=ws.max_row, column=2)
                 review = any(y["needs_review"] for y in ys)
-                c.comment = Comment(f"{', '.join(y['id'] for y in ys)} | {bid} | {ys[0].get('nguon', '')}"
-                                    + (" | CẦN XEM LẠI" if review else ""), "bid-assistant")
-                if review:
+                unassigned = bool(ma) and all(not y.get("phan_lo") for y in ys)
+                note_extra = (" | CHƯA GẮN PHẦN/LÔ (ÁP DỤNG CHUNG)" if unassigned else "") + (
+                    " | CẦN XEM LẠI" if review else ""
+                )
+                c.comment = Comment(
+                    f"{', '.join(y['id'] for y in ys)} | {bid} | {ys[0].get('nguon', '')}{note_extra}",
+                    "bid-assistant",
+                )
+                if review or unassigned:
                     c.fill = PatternFill("solid", fgColor=_FILL["review"])
         for r in hdr_rows:
             for c in ws[r]:
@@ -384,7 +542,7 @@ def xuat_mau_hsmt(goi: GoiDaParse, kq: dict, mau: dict, out_dir: Path) -> list[P
         for row in ws.iter_rows(min_row=hdr_rows[0]):
             for c in row:
                 c.alignment = _WRAP
-        p = out_dir / f"{slug}_{ma or 'goi'}.xlsx"
+        out_dir.mkdir(parents=True, exist_ok=True)
         wb.save(p)
         paths.append(p)
     return paths

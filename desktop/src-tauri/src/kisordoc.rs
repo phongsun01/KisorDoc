@@ -186,6 +186,14 @@ pub struct AiTemplateConvertSaveApiRequest {
     pub replacements: Vec<AiTemplatePatchItem>,
     #[serde(default)]
     pub overwrite: bool,
+    #[serde(default)]
+    pub expected_source_sha256: String,
+    #[serde(default = "default_true")]
+    pub require_valid_syntax: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

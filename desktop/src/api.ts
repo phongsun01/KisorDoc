@@ -157,8 +157,11 @@ export interface AiTemplateConvertPreviewResponse {
   ok: boolean;
   source_file: string;
   source_path: string;
+  source_sha256?: string;
   suggested_output_path: string;
   option: string;
+  truncated?: boolean;
+  warnings?: string[];
   summary: string;
   items: AiTemplateConvertItem[];
   usage: AiUsageInfo;
@@ -853,12 +856,16 @@ export const api = {
     outputDocxPath: string;
     replacements: { old_text: string; new_text: string }[];
     overwrite?: boolean;
+    expectedSourceSha256?: string;
+    requireValidSyntax?: boolean;
   }) =>
     invoke<AiTemplateConvertSaveResponse>("ai_template_convert_save", {
       sourceDocxPath: payload.sourceDocxPath,
       outputDocxPath: payload.outputDocxPath,
       replacements: payload.replacements,
       overwrite: payload.overwrite ?? false,
+      expectedSourceSha256: payload.expectedSourceSha256 ?? "",
+      requireValidSyntax: payload.requireValidSyntax ?? true,
     }),
   docxNd30Preview: (docxPath: string) =>
     invoke<DocxNd30PreviewResponse>("docx_nd30_preview", { docxPath }),

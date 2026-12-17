@@ -11,6 +11,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+from functools import lru_cache
 
 NGUONG_KHOP_MO = 0.95
 SO_KHOI_NOI_TIEP = 4  # quote được kéo tối đa sang 4 khối liền sau
@@ -25,8 +26,12 @@ _TRANS = str.maketrans({
 })
 
 
-def norm_map(s: str) -> tuple[str, list[int]]:
-    """Chuỗi chuẩn hóa (NFC, gộp khoảng trắng, chữ thường, ký tự đồng nghĩa) + bản đồ vị trí về chuỗi gốc."""
+_DIGIT_TOKEN_RE = re.compile(r"\d+(?:[.,]\d+)*")
+
+
+@lru_cache(maxsize=8192)
+def _norm_map_cached(s: str) -> tuple[str, tuple[int, ...]]:
+    """Bộ đệm chuẩn hóa theo khối văn bản để không tính lại hàng nghìn lần khi rà gói lớn."""
     s = unicodedata.normalize("NFC", s)
     out: list[str] = []
     idx: list[int] = []
@@ -48,11 +53,21 @@ def norm_map(s: str) -> tuple[str, list[int]]:
     if out and out[-1] == " ":
         out.pop()
         idx.pop()
-    return "".join(out), idx
+    return "".join(out), tuple(idx)
+
+
+def norm_map(s: str) -> tuple[str, list[int]]:
+    """Chuỗi chuẩn hóa (NFC, gộp khoảng trắng, chữ thường, ký tự đồng nghĩa) + bản đồ vị trí về chuỗi gốc."""
+    txt, idx = _norm_map_cached(s)
+    return txt, list(idx)
 
 
 def norm(s: str) -> str:
-    return norm_map(s)[0]
+    return _norm_map_cached(s)[0]
+
+
+def _digit_tokens(s: str) -> list[str]:
+    return [tok.replace(",", ".") for tok in _DIGIT_TOKEN_RE.findall(s)]
 
 
 @dataclass
@@ -85,13 +100,22 @@ def _fuzzy(q: str, t: str) -> tuple[float, int, int]:
         return 0.0, 0, 0
     if len(t) <= len(q) * 1.1:
         return SequenceMatcher(None, q, t, autojunk=False).ratio(), 0, len(t)
+    n = len(q)
+    min_rem = max(1, int(n * NGUONG_KHOP_MO) - 2)
     starts = [0] + [m.end() for m in re.finditer(" ", t)]
     best = (0.0, 0, 0)
-    n = len(q)
+    sm = SequenceMatcher(None, "", q, autojunk=False)
+    sizes = (n - max(2, n // 20), n, n + max(2, n // 20))
     for s in starts:
-        for size in (n - max(2, n // 20), n, n + max(2, n // 20)):
+        if len(t) - s < min_rem:
+            break
+        for size in sizes:
             e = min(len(t), s + size)
-            r = SequenceMatcher(None, q, t[s:e], autojunk=False).ratio()
+            sm.set_seq1(t[s:e])
+            threshold = max(best[0], NGUONG_KHOP_MO - 0.15)
+            if sm.real_quick_ratio() <= threshold or sm.quick_ratio() <= threshold:
+                continue
+            r = sm.ratio()
             if r > best[0]:
                 best = (r, s, e)
         if best[0] == 1.0:
@@ -102,7 +126,7 @@ def _fuzzy(q: str, t: str) -> tuple[float, int, int]:
 def match_text(quote: str, text: str) -> tuple[str, float, int | None, int | None]:
     """So `quote` với một văn bản. Trả (trạng thái, điểm, offset đầu, offset cuối) theo văn bản gốc."""
     q = norm(quote)
-    t, idx = norm_map(text)
+    t, idx = _norm_map_cached(text)
     if not q:
         return KHONG_KHOP, 0.0, None, None
     pos = t.find(q)
@@ -110,6 +134,9 @@ def match_text(quote: str, text: str) -> tuple[str, float, int | None, int | Non
         return KHOP, 1.0, idx[pos], idx[pos + len(q) - 1] + 1
     score, s, e = _fuzzy(q, t)
     if score >= NGUONG_KHOP_MO and e > s:
+        # Không cho phép khớp mờ nếu làm sai lệch chữ số (ví dụ '≥ 100 kW' thành '≥ 10 kW')
+        if _digit_tokens(q) != _digit_tokens(t[s:e]):
+            return KHONG_KHOP, score, None, None
         return KHOP_MO, score, idx[s], idx[e - 1] + 1
     return KHONG_KHOP, score, None, None
 

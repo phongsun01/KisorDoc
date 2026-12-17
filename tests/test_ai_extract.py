@@ -248,3 +248,346 @@ def test_deterministic_and_ai_package_audit(tmp_path):
         sources = {it["source"] for it in body["issues"]}
         assert "rule" in sources and "ai" in sources
         assert body["usage"]["total_tokens"] == 260
+
+
+def _make_pdf_with_footer_and_images(pdf_path, pages_spec):
+    """
+    Tạo PDF nhiều trang có cả dòng chữ điện tử ngắn (chân trang) LẪN nhiều ảnh nhúng kích thước khác nhau trên cùng trang.
+    pages_spec = [(footer_text, [(w, h), ...]), ...]
+    """
+    import io as _io
+    from pypdf.generic import NumberObject, StreamObject
+
+    writer = PdfWriter()
+    font_dict = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        }
+    )
+    font_ref = writer._add_object(font_dict)
+
+    for footer_text, img_sizes in pages_spec:
+        page = writer.add_blank_page(width=595, height=842)
+        xobjs = DictionaryObject()
+        ops = []
+        if footer_text:
+            ops.append(f"BT /F1 10 Tf 40 25 Td ({footer_text}) Tj ET")
+        for idx, (w, h) in enumerate(img_sizes, 1):
+            im = Image.new("RGB", (w, h), "white")
+            draw = ImageDraw.Draw(im)
+            draw.rectangle((4, 4, w - 4, h - 4), outline="black")
+            raw_rgb = im.tobytes()
+            img_stream = StreamObject()
+            img_stream._data = raw_rgb
+            img_stream.update(
+                {
+                    NameObject("/Type"): NameObject("/XObject"),
+                    NameObject("/Subtype"): NameObject("/Image"),
+                    NameObject("/Width"): NumberObject(w),
+                    NameObject("/Height"): NumberObject(h),
+                    NameObject("/ColorSpace"): NameObject("/DeviceRGB"),
+                    NameObject("/BitsPerComponent"): NumberObject(8),
+                }
+            )
+            im_name = f"/Im{idx}"
+            xobjs[NameObject(im_name)] = writer._add_object(img_stream)
+            ops.append(f"q 100 0 0 100 50 {100 + idx * 50} cm {im_name} Do Q")
+
+        res_dict = {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font_ref})}
+        if xobjs:
+            res_dict[NameObject("/XObject")] = xobjs
+        page[NameObject("/Resources")] = DictionaryObject(res_dict)
+        content = DecodedStreamObject()
+        content.set_data("\n".join(ops).encode("latin-1"))
+        page[NameObject("/Contents")] = writer._add_object(content)
+
+    with pdf_path.open("wb") as f:
+        writer.write(f)
+
+
+def test_b1_b2_scan_pdf_with_electronic_footer_and_largest_3_images(tmp_path):
+    """B1 + B2: PDF scan có chân trang điện tử ~30 ký tự/trang vẫn phải chạy OCR và lấy đúng 3 ảnh lớn nhất (bỏ logo đứng đầu)."""
+    pdf_file = tmp_path / "ScanWithFooter.pdf"
+    # Mỗi trang có 3 ảnh nhỏ (150x80, 160x80, 170x80) đứng trước 1 ảnh nội dung chính (900x1200) ở vị trí thứ 4!
+    spec = [
+        (
+            f"Trang {i}/4 - Ma VB: QD-2026-0{i}",
+            [(150, 80), (160, 80), (170, 80), (900, 1200)],
+        )
+        for i in range(1, 5)
+    ]
+    _make_pdf_with_footer_and_images(pdf_file, spec)
+
+    captured_dims = []
+
+    def _fake_winrt(image_paths, preferred_lang="vi"):
+        for p in image_paths:
+            with Image.open(p) as im:
+                captured_dims.append(im.size)
+        return {
+            "language_used": "vi-VN",
+            "has_vietnamese": True,
+            "pages": [f"NOI DUNG CHINH OCR {idx + 1}" for idx in range(len(image_paths))],
+            "text": "NOI DUNG CHINH OCR",
+            "warnings": [],
+        }
+
+    with patch("kisorlib.ocr_offline.run_winrt_ocr_on_images", side_effect=_fake_winrt):
+        res = extract_text_offline(pdf_file)
+
+    assert res["method"].startswith("pypdf_images+winrt_ocr")
+    assert "NOI DUNG CHINH OCR 1" in res["text"]
+    # Mỗi trang gửi tối đa 3 ảnh và ảnh đầu tiên của mỗi trang PHẢI là ảnh lớn nhất (900, 1200), không bị rớt vì đứng thứ 4!
+    assert len(captured_dims) == 12
+    assert captured_dims[0] == (900, 1200)
+    assert captured_dims[3] == (900, 1200)
+    assert any("chữ điện tử rất ít" in w for w in res["warnings"])
+
+
+def test_b3_b10_large_phone_photo_downscaled_and_timeout_redacts_base64(tmp_path):
+    """B3 + B10: Ảnh điện thoại >2600px tự động thu nhỏ về <=2500px; lỗi Timeout không lộ lệnh PowerShell base64."""
+    from kisorlib.ocr_offline import _run_powershell_utf8, run_winrt_ocr_on_images
+    import subprocess as _sp
+
+    big_jpg = tmp_path / "PhoneQuote_3600x2700.jpg"
+    Image.new("RGB", (3600, 2700), "white").save(big_jpg, format="JPEG")
+
+    seen_prepared_sizes = []
+
+    def _fake_ps(ps_script: str, timeout_sec: float = 45.0) -> str:
+        # Tách danh sách đường dẫn file từ JSON here-string trong script
+        marker_start = "@'\n"
+        marker_end = "\n'@"
+        s = ps_script.index(marker_start) + len(marker_start)
+        e = ps_script.index(marker_end, s)
+        paths = json.loads(ps_script[s:e])
+        for fp in paths:
+            with Image.open(fp) as im:
+                seen_prepared_sizes.append(im.size)
+        return json.dumps({"language_used": "vi-VN", "has_vietnamese": True, "pages": ["BAO GIA DIEN THOAI"]})
+
+    with patch("kisorlib.ocr_offline._run_powershell_utf8", side_effect=_fake_ps):
+        ocr_out = run_winrt_ocr_on_images([big_jpg])
+
+    assert len(seen_prepared_sizes) == 1
+    w, h = seen_prepared_sizes[0]
+    assert max(w, h) <= 2500
+    assert any("thu nhỏ" in w_msg for w_msg in ocr_out["warnings"])
+
+    # Giả lập subprocess.TimeoutExpired chứa chuỗi base64 nhạy cảm trong cmd
+    secret_b64 = "SUPER_LONG_BASE64_POWERSHELL_SCRIPT_PAYLOAD"
+    timeout_exc = _sp.TimeoutExpired(cmd=["powershell.exe", "-EncodedCommand", secret_b64], timeout=45.0)
+    with patch("sys.platform", "win32"), patch("subprocess.run", side_effect=timeout_exc):
+        with pytest.raises(RuntimeError) as exc_info:
+            _run_powershell_utf8("Write-Output 'test'", timeout_sec=45.0)
+    assert "Quá thời gian xử lý Windows WinRT OCR" in str(exc_info.value)
+    assert secret_b64 not in str(exc_info.value)
+
+
+def test_b4_b6_b9_server_hard_caps_protected_sheets_and_type_guards(tmp_path):
+    """B4, B6, B7, B9, B12, C9, E3: Kẹp trần cứng 15MB/20 trang, chặn sheet Config/Options/Workflow, từ chối vision non-Gemini, JSON hỏng, bool/float, CSRF."""
+    from kisorlib.msc_client import list_excel_targets, write_msc_to_excel
+
+    data_dir = tmp_path / "1. Data"
+    data_dir.mkdir()
+    wb = openpyxl.Workbook()
+    ws_gt = wb.active
+    ws_gt.title = "GoiThau"
+    ws_gt.append(["TT", "KHLCNT_ID", "Tên gói thầu", "Giá gói thầu", "Ngày đóng thầu", "Mã số thuế NT"])
+    ws_cfg = wb.create_sheet("Config")
+    ws_cfg.append(["Key", "Value"])
+    ws_opt = wb.create_sheet("Options")
+    ws_opt.append(["Key", "Value"])
+    ws_wf = wb.create_sheet("Workflow")
+    ws_wf.append(["Option", "Name", "File"])
+    wb.save(data_dir / "DuLieu.xlsx")
+
+    cfg = AppConfig(ProjectPath=str(tmp_path), DataFolder="1. Data")
+
+    # 1. B6: list_excel_targets không liệt kê Config/Options/Workflow; ghi/trích vào Config bị chặn
+    targets = list_excel_targets(cfg)
+    assert [s["name"] for s in targets[0]["sheets"]] == ["GoiThau"]
+    with pytest.raises(ValueError, match="sheet cấu hình hệ thống"):
+        write_msc_to_excel(cfg, "DuLieu.xlsx", "Config", {"Key": "Hack"})
+
+    small_pdf = tmp_path / "Small.pdf"
+    _make_simple_text_pdf(small_pdf, "QD PHE DUYET KHLCNT PL2600112233")
+    with pytest.raises(ValueError, match="sheet cấu hình hệ thống"):
+        extract_document_to_row(cfg, small_pdf, "DuLieu.xlsx", "Options", provider="gemini", api_key="k")
+
+    # 2. B4: Gửi request max_file_mb=9999 / max_pdf_pages=9999 vẫn bị server kẹp cứng ở 15 MB / 20 trang!
+    pdf_25_pages = tmp_path / "Doc25Pages.pdf"
+    writer = PdfWriter()
+    for _ in range(25):
+        writer.add_blank_page(width=200, height=200)
+    with pdf_25_pages.open("wb") as f:
+        writer.write(f)
+
+    with patch("api.load_config", return_value=cfg):
+        r_bypass_pages = client.post(
+            "/ai/extract-to-excel-preview",
+            headers={"X-AI-API-Key": "k"},
+            json={
+                "file_path": str(pdf_25_pages),
+                "target_filename": "DuLieu.xlsx",
+                "target_sheet": "GoiThau",
+                "max_file_mb": 9999,
+                "max_pdf_pages": 9999,
+            },
+        )
+        assert r_bypass_pages.status_code == 400
+        assert "20 trang" in r_bypass_pages.json()["detail"]
+
+        # Chặn non-Gemini chọn vision cho PDF -> 400
+        r_non_gemini_vision = client.post(
+            "/ai/extract-to-excel-preview",
+            headers={"X-AI-API-Key": "k"},
+            json={
+                "file_path": str(small_pdf),
+                "target_filename": "DuLieu.xlsx",
+                "target_sheet": "GoiThau",
+                "provider": "deepseek",
+                "extract_mode": "vision",
+            },
+        )
+        assert r_non_gemini_vision.status_code == 400
+        assert "Google Gemini" in r_non_gemini_vision.json()["detail"]
+
+        # E3: Chặn đọc file hệ thống Windows hoặc .env
+        r_sys = client.post(
+            "/ai/extract-to-excel-preview",
+            headers={"X-AI-API-Key": "k"},
+            json={
+                "file_path": r"C:\Windows\System32\drivers\etc\hosts",
+                "target_filename": "DuLieu.xlsx",
+                "target_sheet": "GoiThau",
+            },
+        )
+        assert r_sys.status_code == 400
+
+        # C9: Chặn CSRF từ trang web lạ gọi vào loopback (Origin lạ hoặc Sec-Fetch-Site: cross-site) -> 403
+        r_csrf_origin = client.post(
+            "/msc/push-to-excel",
+            headers={"Origin": "https://evil.attacker.example"},
+            json={"filename": "DuLieu.xlsx", "sheet_name": "GoiThau", "fields": {"KHLCNT_ID": "PL1"}},
+        )
+        assert r_csrf_origin.status_code == 403
+
+        r_csrf_fetch = client.post(
+            "/msc/push-to-excel",
+            headers={"Sec-Fetch-Site": "cross-site"},
+            json={"filename": "DuLieu.xlsx", "sheet_name": "GoiThau", "fields": {"KHLCNT_ID": "PL1"}},
+        )
+        assert r_csrf_fetch.status_code == 403
+
+        # Origin tin cậy từ Tauri WebView hoặc localhost dev vẫn hoạt động bình thường
+        r_tauri_ok = client.get("/ai/ocr-status", headers={"Origin": "tauri://localhost"})
+        assert r_tauri_ok.status_code == 200
+
+    # 3. JSON AI hỏng -> ValueError (400)
+    broken_ai = AiResponse("gemini", "m", "Xin lỗi không có JSON", 10, 5, 15, 0.0, True, True, 50)
+    with patch("kisorlib.ai_extract.call_ai", return_value=broken_ai):
+        with pytest.raises(ValueError, match="JSON"):
+            extract_document_to_row(cfg, small_pdf, "DuLieu.xlsx", "GoiThau", provider="gemini", api_key="k")
+
+    # 4. B7 + B9: OCR > 45.000 ký tự có cảnh báo; bool ở cột giá/ngày bị loại + ghi note; float nguyên ép sang int
+    bool_float_ai = AiResponse(
+        "deepseek",
+        "deepseek-chat",
+        json.dumps(
+            {
+                "doc_type": "TBMT",
+                "summary": "Test bool/float",
+                "fields": {
+                    "KHLCNT_ID": "PL2600555666",
+                    "Giá gói thầu": 950000000.0,
+                    "Ngày đóng thầu": True,
+                    "Mã số thuế NT": False,
+                },
+            }
+        ),
+        100,
+        40,
+        140,
+        0.0001,
+        True,
+        True,
+        100,
+    )
+    long_ocr = {"method": "pypdf_text", "page_count": 10, "text": "A" * 46050, "has_vietnamese_ocr": True, "warnings": []}
+    with patch("kisorlib.ai_extract.extract_text_offline", return_value=long_ocr), patch(
+        "kisorlib.ai_extract.call_ai", return_value=bool_float_ai
+    ):
+        ext_res = extract_document_to_row(
+            cfg, small_pdf, "DuLieu.xlsx", "GoiThau", provider="deepseek", api_key="k", extract_mode="ocr_text"
+        )
+    assert ext_res["fields"]["Giá gói thầu"] == 950000000
+    assert isinstance(ext_res["fields"]["Giá gói thầu"], int)
+    assert "Ngày đóng thầu" not in ext_res["fields"]
+    assert "Mã số thuế NT" not in ext_res["fields"]
+    assert any("boolean" in n.lower() for n in ext_res["notes"])
+    assert any("45,000" in w or "45.000" in w for w in ext_res["warnings"])
+
+
+def test_b5_b8_e2_e4_append_sparse_headers_formula_guard_and_audit_edge_cases(tmp_path):
+    """B5 + B8 + E2 + E4: Append không ghi đè dòng có dữ liệu ở cột sau khoảng trống header, khóa công thức, tỉ/tỷ, Repeat, bỏ qua file backup cũ."""
+    from kisorlib.msc_client import write_msc_to_excel
+
+    # E4: Đồng nhất "tỉ" vs "tỷ" không báo lỗi oan
+    row_ti = {
+        "GoiThau_ID": "G-TI",
+        "Giá gói thầu": 1_500_000_000,
+        "Giá gói thầu chữ": "Một tỉ năm trăm triệu đồng chẵn",
+    }
+    assert run_deterministic_package_audit(row_ti, row_ti) == []
+
+    # B5: Header khuyết cột B & C (chỉ có A='TT', D='KHLCNT_ID', E='Tên gói thầu' -> len(col_map)=3 nhưng dữ liệu ở cột D, E và ghi chú ở cột G!)
+    data_dir = tmp_path / "1. Data"
+    data_dir.mkdir()
+    xlsx_path = data_dir / "SparseHeader.xlsx"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "GoiThau"
+    ws.cell(row=1, column=1, value="TT")
+    ws.cell(row=1, column=4, value="KHLCNT_ID")
+    ws.cell(row=1, column=5, value="Tên gói thầu")
+    # Dòng 2: cột A..C trống, chỉ có dữ liệu ở cột D (col 4) -> nếu chỉ quét range(1, len(col_map)+1) = 1..3 sẽ tưởng dòng 2 trống và ghi đè!
+    ws.cell(row=2, column=4, value="PL2600000001")
+    ws.cell(row=2, column=5, value="Gói dữ liệu thật ở cột 4-5")
+    # Dòng 3: chỉ có ghi chú ở cột 7 (ngoài vùng header) -> cũng không được phép ghi đè!
+    ws.cell(row=3, column=7, value="Ghi chú tay ngoài vùng header")
+    wb.save(xlsx_path)
+
+    cfg = AppConfig(ProjectPath=str(tmp_path), DataFolder="1. Data")
+    res_app = write_msc_to_excel(
+        cfg,
+        "SparseHeader.xlsx",
+        "GoiThau",
+        {"KHLCNT_ID": "PL2600000002", "Tên gói thầu": "=HYPERLINK(\"http://evil.example\")"},
+    )
+    assert res_app["action"] == "appended"
+    assert res_app["row_index"] == 4  # Phải ghi vào dòng 4, bảo toàn nguyên vẹn dòng 2 và dòng 3!
+
+    wb_after = openpyxl.load_workbook(xlsx_path)
+    ws_after = wb_after["GoiThau"]
+    assert ws_after.cell(row=2, column=4).value == "PL2600000001"
+    assert ws_after.cell(row=3, column=7).value == "Ghi chú tay ngoài vùng header"
+    injected_cell = ws_after.cell(row=4, column=5)
+    assert injected_cell.data_type == "s"
+    assert injected_cell.quotePrefix is True
+    wb_after.close()
+
+    # Cập nhật 1 trường -> cảnh báo các cột cũ giữ nguyên
+    res_upd = write_msc_to_excel(
+        cfg,
+        "SparseHeader.xlsx",
+        "GoiThau",
+        {"KHLCNT_ID": "PL2600000001"},
+        match_column="KHLCNT_ID",
+        match_value="PL2600000001",
+    )
+    assert res_upd["action"] == "updated"
+    assert any("giữ nguyên dữ liệu cũ" in w for w in res_upd["warnings"])
+

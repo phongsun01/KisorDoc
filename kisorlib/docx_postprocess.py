@@ -27,6 +27,7 @@ from docx.shared import Mm
 
 from .ai_client import call_ai, validate_ai_file_limits
 from .ai_extract import _extract_json_object
+from .ai_template import ensure_valid_docx_file
 from .checkpoint import (
     _check_writable,
     _sha256_file,
@@ -35,7 +36,8 @@ from .checkpoint import (
     record_post_write,
 )
 from .config import AppConfig
-from .excel_cleaner import convert_legacy_vn_to_unicode
+from .excel_cleaner import _TCVN3_TRANS, _VNI_MAP, _VNI_TOKEN_RE, convert_legacy_vn_to_unicode
+from .text_migrator import NAMESPACES, W, _is_inside_mc_fallback, _set_t_node_text
 
 _DATA_DIR = Path(__file__).resolve().parent / "spellcheck_data"
 
@@ -82,29 +84,31 @@ _VALID_ONSETS = {
     "", "b", "c", "ch", "d", "đ", "g", "gh", "gi", "h", "k", "kh",
     "l", "m", "n", "ng", "ngh", "nh", "p", "ph", "qu", "r", "s",
     "t", "th", "tr", "v", "x",
+    # Cụm phụ âm đầu địa danh Tây Nguyên / dân tộc thiểu số phổ biến trong văn bản hành chính Việt Nam
+    "bl", "br", "đr", "gr", "kl", "kr", "pl", "pr",
 }
 
-# Tập vần chuẩn tiếng Việt (chữ cái cơ sở không thanh điệu)
+# Tập vần chuẩn tiếng Việt + vần địa danh hành chính Việt Nam (Đắk Lắk, Pác Nặm, Krông Búk, Chư Păh...)
 _VALID_RHYMES = {
     # Nguyên âm đơn & vần đóng
-    "a", "ac", "ach", "ai", "am", "an", "ang", "anh", "ao", "ap", "at", "au", "ay",
-    "ăc", "ăm", "ăn", "ăng", "ăp", "ăt",
+    "a", "ac", "ach", "ai", "ak", "am", "an", "ang", "anh", "ao", "ap", "at", "au", "ay",
+    "ăc", "ăh", "ăk", "ăm", "ăn", "ăng", "ăp", "ăt",
     "âc", "âm", "ân", "âng", "âp", "ât", "âu", "ây",
     "e", "ec", "em", "en", "eng", "eo", "ep", "et",
-    "ê", "êch", "êm", "ên", "ênh", "êp", "êt", "êu",
-    "i", "ia", "ich", "iêc", "iêm", "iên", "iêng", "iêp", "iêt", "iêu", "im", "in", "inh", "ip", "it", "iu",
+    "ê", "êch", "êh", "êm", "ên", "ênh", "êp", "êt", "êu",
+    "i", "ia", "ich", "iêc", "iêm", "iên", "iêng", "iêp", "iêt", "iêu", "ik", "im", "in", "inh", "ip", "it", "iu",
     "o", "oa", "oac", "oach", "oai", "oam", "oan", "oang", "oanh", "oao", "oap", "oat", "oay",
     "oăc", "oăm", "oăn", "oăng", "oăt",
-    "oc", "oe", "oen", "oeo", "oet", "oi", "om", "on", "ong", "ooc", "oong", "op", "ot",
-    "ô", "ôc", "ôi", "ôm", "ôn", "ông", "ôp", "ôt",
+    "oc", "oe", "oen", "oeo", "oet", "oi", "ok", "om", "on", "ong", "ooc", "oong", "op", "ot",
+    "ô", "ôc", "ôi", "ôk", "ôm", "ôn", "ông", "ôp", "ôt",
     "ơ", "ơi", "ơm", "ơn", "ơp", "ơt",
     "u", "ua", "uân", "uâng", "uât", "uây", "uc", "uê", "uêch", "uên", "uênh", "uêt", "uêu",
-    "ui", "um", "un", "ung", "uôc", "uôi", "uôm", "uôn", "uông", "uôt",
+    "ui", "uk", "um", "un", "ung", "uôc", "uôi", "uôm", "uôn", "uông", "uôt",
     "uơ", "up", "ut", "uy", "uya", "uych", "uyên", "uyêt", "uyn", "uynh", "uyp", "uyt", "uyu",
-    "ư", "ưa", "ưc", "ưi", "ưm", "ưn", "ưng", "ươc", "ươi", "ươm", "ươn", "ương", "ươp", "ươt", "ươu", "ưt", "ưu",
+    "ư", "ưa", "ưc", "ưh", "ưi", "ưm", "ưn", "ưng", "ươc", "ươi", "ươm", "ươn", "ương", "ươp", "ươt", "ươu", "ưt", "ưu",
     "y", "yêm", "yên", "yêng", "yêt", "yêu",
 }
-_STOP_CODAS = ("c", "ch", "p", "t")
+_STOP_CODAS = ("c", "ch", "k", "p", "t")
 
 
 def is_valid_vietnamese_syllable(word: str) -> Tuple[bool, str]:
@@ -264,6 +268,10 @@ class SpellDictionary:
         self.builtin_typos = self._load_typos(_DATA_DIR / "common_typos.json")
         self.builtin_exceptions = self._load_exceptions(_DATA_DIR / "exceptions.json")
         self.office_terms = self._load_terms(_DATA_DIR / "office_terms.txt")
+        # Ánh xạ thuật ngữ dính liền thiếu dấu cách (VD: 'góithầu' -> 'gói thầu', 'nghiệmthu' -> 'nghiệm thu')
+        self.joined_office_terms: Dict[str, str] = {
+            t.replace(" ", ""): t for t in self.office_terms if " " in t
+        }
         self.learned = LearnedSpellStore(learned_store_path)
 
     @staticmethod
@@ -296,10 +304,12 @@ class SpellDictionary:
         return terms
 
     def all_exceptions(self) -> Set[str]:
-        return self.builtin_exceptions | self.learned.exceptions
+        return self.builtin_exceptions | self.office_terms | self.learned.exceptions
 
     def all_typos(self) -> Dict[str, Tuple[str, str]]:
         merged = {k: (v, "builtin") for k, v in self.builtin_typos.items()}
+        for k, v in self.joined_office_terms.items():
+            merged.setdefault(k, (v, "office_terms"))
         for k, v in self.learned.typos.items():
             merged[k] = (v, "learned")
         return merged
@@ -319,21 +329,49 @@ class SpellIssue:
         return asdict(self)
 
 
+# Điều kiện loại trừ theo ngữ cảnh để các cụm từ đúng ngữ pháp không bị báo oan là lỗi chính tả
+_CONTEXTUAL_TYPO_GUARDS: Dict[str, Tuple[Optional[re.Pattern[str]], Optional[re.Pattern[str]]]] = {
+    # "chú ý kiến nghị", "chú ý kiến thức", "chú ý kiến trúc" là đúng; chỉ gợi ý khi không đi trước nghị/thức/trúc
+    "chú ý kiến": (None, re.compile(r"^\s+(?:nghị|thức|trúc)\b", re.IGNORECASE | re.UNICODE)),
+    # "tín hiệu qua vệ tinh", "ký hiệu qua mạng" là đúng
+    "hiệu qua": (
+        re.compile(r"\b(?:tín|ký|kí|số|nhãn|thương|danh|báo|cờ|ánh)\s+$", re.IGNORECASE | re.UNICODE),
+        re.compile(r"^\s+(?:đường|mạng|cổng|kênh|vệ|hệ|trạm|cầu|sông|cửa|bộ)\b", re.IGNORECASE | re.UNICODE),
+    ),
+    # "chỉ dao động", "chỉ dao mổ", "chỉ dao phẫu thuật" là đúng
+    "chỉ dao": (None, re.compile(r"^\s+(?:động|mổ|phẫu|cắt)\b", re.IGNORECASE | re.UNICODE)),
+    # "thực tê liệt"
+    "thực tê": (None, re.compile(r"^\s+(?:liệt|bì)\b", re.IGNORECASE | re.UNICODE)),
+}
+
+
+def _is_contextually_valid_phrase(norm_text: str, start: int, end: int, wrong_key: str) -> bool:
+    guard = _CONTEXTUAL_TYPO_GUARDS.get(wrong_key)
+    if not guard:
+        return False
+    prev_pat, next_pat = guard
+    if prev_pat is not None and prev_pat.search(norm_text[max(0, start - 24) : start]):
+        return True
+    if next_pat is not None and next_pat.search(norm_text[end : min(len(norm_text), end + 24)]):
+        return True
+    return False
+
+
 def _masked_spans(text: str, exceptions: Set[str]) -> List[Tuple[int, int]]:
     spans: List[Tuple[int, int]] = []
     for rx in (_JINJA_TAG_RE, _URL_EMAIL_RE, _DOC_CODE_RE):
         for m in rx.finditer(text):
             spans.append((m.start(), m.end()))
-    lower = text.lower()
-    for exc in exceptions:
-        if any(ch in exc for ch in ("/", "-", ".")):
-            start = 0
-            while True:
-                idx = lower.find(exc, start)
-                if idx == -1:
-                    break
-                spans.append((idx, idx + len(exc)))
-                start = idx + len(exc)
+    # Che cả cụm ngoại lệ chứa dấu câu (/, -, ., ') LẪN cụm ngoại lệ nhiều từ có khoảng trắng ("ban qlda", "krông ana", từ tự học...)
+    phrase_excs = sorted(
+        (exc for exc in exceptions if any(ch in exc for ch in ("/", "-", ".", "'", " "))),
+        key=len,
+        reverse=True,
+    )
+    for exc in phrase_excs:
+        pat = re.compile(rf"(?<!\w){re.escape(exc)}(?!\w)", re.IGNORECASE | re.UNICODE)
+        for m in pat.finditer(text):
+            spans.append((m.start(), m.end()))
     return spans
 
 
@@ -370,9 +408,13 @@ def check_vietnamese_text(
         reverse=True,
     )
     for wrong, (correct, src) in multi_typos:
+        if wrong in exceptions:
+            continue
         pat = re.compile(rf"(?<!\w){re.escape(wrong)}(?!\w)", re.IGNORECASE | re.UNICODE)
         for m in pat.finditer(norm):
             if _in_spans(m.start(), m.end(), skip_spans) or _in_spans(m.start(), m.end(), occupied):
+                continue
+            if _is_contextually_valid_phrase(norm, m.start(), m.end(), wrong):
                 continue
             tok = m.group(0)
             if tok.lower() in exceptions:
@@ -466,21 +508,189 @@ def check_vietnamese_text(
 # ──────────────────────────────────────────────────────────────────────────────
 
 def _resolve_docx_path(docx_path: str | Path) -> Path:
-    p = Path(str(docx_path or "").strip()).resolve()
-    if not p.is_file() or p.suffix.lower() != ".docx":
-        raise FileNotFoundError(f"Không tìm thấy tệp Word (.docx): {p.name}")
-    return p
+    return ensure_valid_docx_file(docx_path)
+
+
+def _iter_table_paragraphs(tbl, label_prefix: str, seen_tcs: Set[Any], seen_ps: Set[Any]):
+    """Duyệt đệ quy các bảng (bao gồm bảng lồng trong ô) và khử trùng ô gộp theo phần tử XML `cell._tc`."""
+    for r_idx, row in enumerate(tbl.rows, start=1):
+        for c_idx, cell in enumerate(row.cells, start=1):
+            tc_el = cell._tc
+            if tc_el in seen_tcs:
+                continue
+            seen_tcs.add(tc_el)
+            cell_label = f"{label_prefix} (H{r_idx}C{c_idx})"
+            for p in cell.paragraphs:
+                p_el = p._p
+                if p_el in seen_ps or _is_inside_mc_fallback(p_el):
+                    continue
+                seen_ps.add(p_el)
+                yield cell_label, p
+            for sub_idx, sub_tbl in enumerate(cell.tables, start=1):
+                yield from _iter_table_paragraphs(
+                    sub_tbl, f"{cell_label}/BảngCon{sub_idx}", seen_tcs, seen_ps
+                )
 
 
 def _iter_all_docx_paragraphs(doc: docx.Document):
-    """Duyệt các đoạn văn ở body và bên trong các bảng biểu kèm nhãn vị trí."""
+    """Duyệt toàn bộ đoạn văn ở Header, Body, Bảng (kể cả bảng lồng, khử trùng ô gộp) và Footer."""
+    # Lưu trực tiếp đối tượng lxml Element (không dùng id(p._p) vì proxy tạm thời bị GC tái sử dụng địa chỉ nhớ!)
+    seen_tcs: Set[Any] = set()
+    seen_ps: Set[Any] = set()
+
+    # 1. Headers của các section (khử trùng khi liên kết section trước)
+    for s_idx, sec in enumerate(doc.sections, start=1):
+        header_variants = [("Header", sec.header)]
+        if getattr(sec, "different_first_page_header_footer", False):
+            header_variants.append(("HeaderTrangĐầu", sec.first_page_header))
+        for h_name, hdr in header_variants:
+            if hdr is None or (s_idx > 1 and getattr(hdr, "is_linked_to_previous", True)):
+                continue
+            for p_idx, p in enumerate(hdr.paragraphs, start=1):
+                p_el = p._p
+                if p_el in seen_ps or _is_inside_mc_fallback(p_el):
+                    continue
+                seen_ps.add(p_el)
+                yield f"{h_name} S{s_idx}#Đ{p_idx}", p
+            for t_idx, tbl in enumerate(hdr.tables, start=1):
+                yield from _iter_table_paragraphs(tbl, f"{h_name} S{s_idx}/Bảng {t_idx}", seen_tcs, seen_ps)
+
+    # 2. Thân văn bản (Body) & Bảng biểu
     for idx, p in enumerate(doc.paragraphs, start=1):
+        p_el = p._p
+        if p_el in seen_ps or _is_inside_mc_fallback(p_el):
+            continue
+        seen_ps.add(p_el)
         yield f"Đoạn {idx}", p
+
     for t_idx, tbl in enumerate(doc.tables, start=1):
-        for r_idx, row in enumerate(tbl.rows, start=1):
-            for c_idx, cell in enumerate(row.cells, start=1):
-                for p_idx, p in enumerate(cell.paragraphs, start=1):
-                    yield f"Bảng {t_idx} (H{r_idx}C{c_idx})", p
+        yield from _iter_table_paragraphs(tbl, f"Bảng {t_idx}", seen_tcs, seen_ps)
+
+    # 3. Footers của các section
+    for s_idx, sec in enumerate(doc.sections, start=1):
+        footer_variants = [("Footer", sec.footer)]
+        if getattr(sec, "different_first_page_header_footer", False):
+            footer_variants.append(("FooterTrangĐầu", sec.first_page_footer))
+        for f_name, ftr in footer_variants:
+            if ftr is None or (s_idx > 1 and getattr(ftr, "is_linked_to_previous", True)):
+                continue
+            for p_idx, p in enumerate(ftr.paragraphs, start=1):
+                p_el = p._p
+                if p_el in seen_ps or _is_inside_mc_fallback(p_el):
+                    continue
+                seen_ps.add(p_el)
+                yield f"{f_name} S{s_idx}#Đ{p_idx}", p
+            for t_idx, tbl in enumerate(ftr.tables, start=1):
+                yield from _iter_table_paragraphs(tbl, f"{f_name} S{s_idx}/Bảng {t_idx}", seen_tcs, seen_ps)
+
+
+def _is_removable_blank_paragraph(para) -> bool:
+    """
+    Chỉ coi là đoạn trống có thể xóa nếu:
+    - Không có chữ hiển thị
+    - Không chứa hình ảnh/shape (w:drawing, w:pict, mc:AlternateContent)
+    - Không chứa ngắt section (w:sectPr — cấu hình khổ ngang/lề của section trước!)
+    - Không chứa ngắt trang / ngắt cột (w:br[@w:type='page' or @w:type='column'], w:pageBreakBefore)
+    - Không chứa trường động (w:fldChar, w:fldSimple) hoặc bookmark (w:bookmarkStart)
+    """
+    if (para.text or "").strip():
+        return False
+    el = para._element
+    protected_xpath = (
+        ".//w:drawing|.//w:pict|.//w:sectPr|.//w:fldChar|.//w:fldSimple|"
+        ".//w:bookmarkStart|.//w:pageBreakBefore|"
+        ".//w:br[@w:type='page' or @w:type='column']"
+    )
+    if el.xpath(protected_xpath):
+        return False
+    if any(isinstance(sub.tag, str) and sub.tag.endswith("}AlternateContent") for sub in el.iter()):
+        return False
+    return True
+
+
+def _effective_run_font_name(run, para, default_normal_font: Optional[str]) -> Optional[str]:
+    if run.font and run.font.name:
+        return run.font.name
+    try:
+        if run.style and run.style.font and run.style.font.name:
+            return run.style.font.name
+    except Exception:
+        pass
+    st = getattr(para, "style", None)
+    visited = 0
+    while st is not None and visited < 6:
+        visited += 1
+        try:
+            if st.font and st.font.name:
+                return st.font.name
+            st = st.base_style
+        except Exception:
+            break
+    return default_normal_font
+
+
+def _effective_run_font_pt(run, para, default_normal_pt: Optional[float]) -> Optional[float]:
+    try:
+        if run.font and run.font.size:
+            return round(run.font.size.pt, 1)
+    except Exception:
+        pass
+    try:
+        if run.style and run.style.font and run.style.font.size:
+            return round(run.style.font.size.pt, 1)
+    except Exception:
+        pass
+    st = getattr(para, "style", None)
+    visited = 0
+    while st is not None and visited < 6:
+        visited += 1
+        try:
+            if st.font and st.font.size:
+                return round(st.font.size.pt, 1)
+            st = st.base_style
+        except Exception:
+            break
+    return default_normal_pt
+
+
+def _is_section_margins_nd30_ok(pw: float, ph: float, top: float, bot: float, left: float, right: float) -> Tuple[bool, bool]:
+    """Trả về (khổ_giấy_A4_đúng, lề_NĐ30_đúng) hỗ trợ cả trang dọc A4 và phụ lục trang ngang A4."""
+    is_portrait_a4 = abs(pw - 210.0) <= 2.5 and abs(ph - 297.0) <= 2.5
+    is_landscape_a4 = abs(pw - 297.0) <= 2.5 and abs(ph - 210.0) <= 2.5
+    size_ok = is_portrait_a4 or is_landscape_a4
+    portrait_margins_ok = (
+        20.0 <= top <= 25.5 and 20.0 <= bot <= 25.5 and 30.0 <= left <= 35.5 and 15.0 <= right <= 20.5
+    )
+    # Với trang ngang A4 (xoay 90 độ đóng gáy mép trên): cho phép lề xoay (Trên 30-35, Dưới 15-20, Trái/Phải 20-25) hoặc lề chuẩn
+    landscape_margins_ok = is_landscape_a4 and (
+        30.0 <= top <= 35.5 and 15.0 <= bot <= 20.5 and 20.0 <= left <= 25.5 and 20.0 <= right <= 25.5
+    )
+    return size_ok, (portrait_margins_ok or landscape_margins_ok)
+
+
+# Bảo vệ khoảng trắng chừa chỗ điền tay trước dấu '/' ("Số:      /QĐ-BVSN", "   /   /2026")
+# và trước từ "tháng"/"năm"/"giờ"/"phút" trong mẫu ngày tháng để trống ("ngày     tháng     năm 2026").
+# Lưu ý `(?! )` đứng đầu lookahead để cấm regex backtrack cắt bớt chuỗi dấu cách!
+_REDUNDANT_SPACES_RE = re.compile(
+    r"(?<=\S)[ ]{2,}(?! )(?!/(?!\s)|(?:tháng|năm|giờ|phút|THÁNG|NĂM)\b)",
+    re.UNICODE,
+)
+
+
+def _collapse_inline_spaces_safe(text: str, replace_em_dash: bool = False) -> str:
+    """
+    Gộp khoảng trắng gõ đúp giữa các từ nhưng GIỮ NGUYÊN:
+    - Ký tự Tab (\t) căn cột
+    - Khoảng đệm đầu dòng (căn lề khối chữ ký / nơi nhận)
+    - Khoảng trắng chừa điền tay trước '/' hoặc trước 'tháng'/'năm' ('Số:      /QĐ-...', 'ngày     tháng     năm 2026')
+    """
+    new_t = _nfc(text).replace("\u00a0", " ")
+    new_t = _REDUNDANT_SPACES_RE.sub(" ", new_t)
+    new_t = re.sub(r"[ ]+([.,;:!?])", r"\1", new_t)
+    if replace_em_dash and "—" in new_t:
+        new_t = new_t.replace("—", " - ")
+        new_t = _REDUNDANT_SPACES_RE.sub(" ", new_t)
+    return new_t
 
 
 def preview_docx_nd30(docx_path: str | Path) -> Dict[str, Any]:
@@ -495,7 +705,7 @@ def preview_docx_nd30(docx_path: str | Path) -> Dict[str, Any]:
     blockers: List[Dict[str, str]] = []
     advisories: List[Dict[str, str]] = []
 
-    # 1. Kiểm tra khổ giấy A4 & lề NĐ 30 (20-25mm trên/dưới, 30-35mm trái, 15-20mm phải)
+    # 1. Kiểm tra khổ giấy A4 & lề NĐ 30 (20-25mm trên/dưới, 30-35mm trái, 15-20mm phải; hỗ trợ cả trang ngang A4)
     non_a4_or_bad_margin_sections = 0
     for s_idx, sec in enumerate(doc.sections, start=1):
         pw = round(sec.page_width.mm, 1) if sec.page_width else 0.0
@@ -506,11 +716,8 @@ def preview_docx_nd30(docx_path: str | Path) -> Dict[str, Any]:
         right = round(sec.right_margin.mm, 1) if sec.right_margin else 0.0
         loc = f"Trang/Section {s_idx}"
 
-        sec_bad = False
-        is_portrait_a4 = abs(pw - 210.0) <= 2.5 and abs(ph - 297.0) <= 2.5
-        is_landscape_a4 = abs(pw - 297.0) <= 2.5 and abs(ph - 210.0) <= 2.5
-        if not (is_portrait_a4 or is_landscape_a4):
-            sec_bad = True
+        size_ok, margin_ok = _is_section_margins_nd30_ok(pw, ph, top, bot, left, right)
+        if not size_ok:
             blockers.append(
                 {
                     "category": "LAYOUT",
@@ -518,30 +725,33 @@ def preview_docx_nd30(docx_path: str | Path) -> Dict[str, Any]:
                     "message": f"Khổ giấy chưa chuẩn A4 ({pw}x{ph}mm, chuẩn A4: 210x297mm).",
                 }
             )
-        if not (20.0 <= top <= 25.5 and 20.0 <= bot <= 25.5 and 30.0 <= left <= 35.5 and 15.0 <= right <= 20.5):
-            sec_bad = True
+        if not margin_ok:
             blockers.append(
                 {
                     "category": "LAYOUT",
                     "location": loc,
                     "message": (
                         f"Lề trang ({top}/{bot}/{left}/{right} mm) chưa khớp chuẩn NĐ 30 "
-                        "(Trên/Dưới 20–25mm, Trái 30–35mm, Phải 15–20mm)."
+                        "(Trang dọc: Trên/Dưới 20–25mm, Trái 30–35mm, Phải 15–20mm)."
                     ),
                 }
             )
-        if sec_bad:
+        if not (size_ok and margin_ok):
             non_a4_or_bad_margin_sections += 1
 
-    # 2. Kiểm tra font Times New Roman & nội dung hành chính NĐ 30
+    # 2. Kiểm tra font Times New Roman (kể cả kế thừa từ Style), cỡ chữ 13–14pt & nội dung hành chính NĐ 30
     non_tnr_runs = 0
+    small_body_size_runs = 0
     legacy_encoding_paras = 0
     whitespace_fixable_paras = 0
     all_texts: List[str] = []
 
     normal_font = None
+    normal_pt: Optional[float] = None
     try:
         normal_font = doc.styles["Normal"].font.name
+        if doc.styles["Normal"].font.size:
+            normal_pt = round(doc.styles["Normal"].font.size.pt, 1)
     except Exception:
         pass
     if normal_font and normal_font.lower() != "times new roman":
@@ -558,9 +768,17 @@ def preview_docx_nd30(docx_path: str | Path) -> Dict[str, Any]:
         if txt.strip():
             all_texts.append(txt.strip())
 
+        is_body_para = loc.startswith("Đoạn ")
         for r in para.runs:
-            if r.text and r.text.strip() and r.font.name and r.font.name.lower() != "times new roman":
+            if not (r.text and r.text.strip()):
+                continue
+            eff_font = _effective_run_font_name(r, para, normal_font)
+            if eff_font and eff_font.lower() != "times new roman":
                 non_tnr_runs += 1
+            if is_body_para:
+                eff_pt = _effective_run_font_pt(r, para, normal_pt)
+                if eff_pt is not None and eff_pt < 12.5 and not txt.strip().lower().startswith(("nơi nhận", "- như trên", "lưu:")):
+                    small_body_size_runs += 1
 
         if _JINJA_TAG_RE.search(txt):
             continue
@@ -576,15 +794,10 @@ def preview_docx_nd30(docx_path: str | Path) -> Dict[str, Any]:
                 }
             )
 
-        if (
-            "\u00a0" in txt
-            or re.search(r"[ \t]{2,}", txt.strip())
-            or re.search(r"\s+[.,;:!?]", txt)
-            or "—" in txt
-        ):
+        if _collapse_inline_spaces_safe(txt, replace_em_dash=False) != _nfc(txt):
             whitespace_fixable_paras += 1
 
-        if re.search(r"\s+[.,;:!?]", txt):
+        if re.search(r"[ ]+[.,;:!?]", txt):
             advisories.append(
                 {
                     "category": "PUNCTUATION",
@@ -608,14 +821,25 @@ def preview_docx_nd30(docx_path: str | Path) -> Dict[str, Any]:
             {
                 "category": "FONT",
                 "location": "Toàn văn bản",
-                "message": f"Có {non_tnr_runs} đoạn/run chữ đang dùng font khác 'Times New Roman'.",
+                "message": f"Có {non_tnr_runs} đoạn/run chữ đang dùng font khác 'Times New Roman' (kể cả qua Style).",
+            }
+        )
+    if small_body_size_runs > 0:
+        advisories.append(
+            {
+                "category": "FONT_SIZE",
+                "location": "Thân văn bản",
+                "message": (
+                    f"Có {small_body_size_runs} đoạn/run ở thân văn bản cỡ chữ nhỏ hơn 13pt "
+                    "(NĐ 30 quy định văn bản hành chính dùng cỡ chữ 13–14pt)."
+                ),
             }
         )
 
-    # Đếm đoạn trống ở cuối tài liệu (gây ra trang trắng thừa) & đoạn trống liên tiếp
+    # Đếm đoạn trống ở cuối tài liệu (chỉ các đoạn thực sự rỗng, không chứa ngắt trang/section/field/bookmark)
     trailing_empty_paras = 0
     for p_body in reversed(doc.paragraphs):
-        if not (p_body.text or "").strip() and not p_body._element.xpath(".//w:drawing|.//w:pict"):
+        if _is_removable_blank_paragraph(p_body):
             trailing_empty_paras += 1
         else:
             break
@@ -631,7 +855,7 @@ def preview_docx_nd30(docx_path: str | Path) -> Dict[str, Any]:
     consecutive_blanks = 0
     blank_streak = 0
     for p_body in doc.paragraphs:
-        if not (p_body.text or "").strip() and not p_body._element.xpath(".//w:drawing|.//w:pict"):
+        if _is_removable_blank_paragraph(p_body):
             blank_streak += 1
             if blank_streak >= 2:
                 consecutive_blanks += 1
@@ -646,7 +870,7 @@ def preview_docx_nd30(docx_path: str | Path) -> Dict[str, Any]:
             }
         )
 
-    # 3. Kiểm tra các thành phần thể thức Quốc hiệu - Tiêu ngữ - Số ký hiệu (tư vấn)
+    # 3. Kiểm tra các thành phần thể thức Quốc hiệu - Tiêu ngữ (kết hợp cả Header/Bảng/Body)
     joined_upper = re.sub(r"\s+", " ", "\n".join(all_texts).upper())
     has_quoc_hieu = "CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM" in joined_upper or "CỘNG HOÀ XÃ HỘI CHỦ NGHĨA VIỆT NAM" in joined_upper
     has_tieu_ngu = "ĐỘC LẬP - TỰ DO - HẠNH PHÚC" in joined_upper or "ĐỘC LẬP – TỰ DO – HẠNH PHÚC" in joined_upper
@@ -664,6 +888,14 @@ def preview_docx_nd30(docx_path: str | Path) -> Dict[str, Any]:
                 "category": "ND30_HEADER",
                 "location": "Phần đầu văn bản",
                 "message": "Có Tiêu ngữ nhưng thiếu Quốc hiệu 'CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM'.",
+            }
+        )
+    if has_quoc_hieu and has_tieu_ngu and "SỐ:" not in joined_upper and "SỐ :" not in joined_upper:
+        advisories.append(
+            {
+                "category": "ND30_SYMBOL",
+                "location": "Phần đầu văn bản",
+                "message": "Chưa thấy mục 'Số: ...' / ký hiệu văn bản hành chính (bỏ qua nếu là phụ lục/biểu mẫu).",
             }
         )
 
@@ -685,48 +917,99 @@ def preview_docx_nd30(docx_path: str | Path) -> Dict[str, Any]:
     }
 
 
-def _clean_paragraph_runs_preserving_format(para) -> bool:
+def _clean_paragraph_runs_preserving_format(para, replace_em_dash: bool = False) -> bool:
     """
-    Chuẩn hóa NFC, chuyển TCVN3/VNI, bỏ NBSP & khoảng trắng thừa trên các run của paragraph
-    mà vẫn giữ nguyên in đậm/nghiêng/cỡ chữ, bỏ qua đoạn chứa tag Jinja2.
+    Chuẩn hóa NFC, chuyển TCVN3/VNI, bỏ NBSP & khoảng trắng thừa trực tiếp trên từng thẻ <w:t> của từng run:
+    - KHÔNG gộp các run về run[0] và KHÔNG gán `run.text = ...` (bảo toàn 100% in đậm/nghiêng/cỡ chữ từng run,
+      hình ảnh neo w:drawing, ký tự w:tab và ngắt dòng w:br bên trong run!).
+    - Giữ nguyên khoảng trắng chừa điền tay ('Số:      /QĐ-...', 'ngày     tháng     năm 2026').
     """
     full_txt = para.text or ""
     if not full_txt or _JINJA_TAG_RE.search(full_txt):
         return False
 
-    changed = False
-    conv, enc_used = convert_legacy_vn_to_unicode(full_txt)
-    if enc_used and para.runs:
-        # Ghi chuỗi Unicode đã chuyển về run đầu, giữ nguyên style của run đầu
-        para.runs[0].text = _nfc(conv)
-        for r in para.runs[1:]:
-            r.text = ""
-        changed = True
+    t_nodes = para._element.xpath(".//w:t")
+    if not t_nodes:
+        return False
 
-    for r in para.runs:
-        t = r.text
-        if not t:
+    changed = False
+    # 1. Chuyển mã TCVN3/VNI trên TỪNG thẻ <w:t> trước (xử lý được cả đoạn có run đầu Unicode 'Đơn vị:' + run sau dán chữ TCVN3/VNI!)
+    for t_el in t_nodes:
+        old_s = t_el.text or ""
+        if not old_s:
             continue
-        new_t = _nfc(t).replace("\u00a0", " ")
-        new_t = re.sub(r"[ \t]{2,}", " ", new_t)
-        new_t = re.sub(r"[ \t]+([.,;:!?])", r"\1", new_t)
-        if "—" in new_t:
-            new_t = new_t.replace("—", " - ")
-            new_t = re.sub(r"[ \t]{2,}", " ", new_t)
-        if new_t != t:
-            r.text = new_t
+        conv_s, run_enc = convert_legacy_vn_to_unicode(old_s)
+        if run_enc and _nfc(conv_s) != old_s:
+            _set_t_node_text(t_el, _nfc(conv_s))
             changed = True
 
-    # Sửa chữ viết hoa 'Ngày ... Tháng ... Năm ...' trong địa danh về viết thường theo NĐ 30
-    cur_full = para.text or ""
-    m_date = re.search(r"(,\s*)(Ngày|NGÀY)(\s+\d{1,2}\s+)(Tháng|THÁNG)(\s+\d{1,2}\s+)(Năm|NĂM)(\s+\d{4})", cur_full)
-    if m_date and len(para.runs) == 1:
-        para.runs[0].text = re.sub(
-            r"(,\s*)(?:Ngày|NGÀY)(\s+\d{1,2}\s+)(?:Tháng|THÁNG)(\s+\d{1,2}\s+)(?:Năm|NĂM)(\s+\d{4})",
-            r"\1ngày\2tháng\3năm\4",
-            cur_full,
-        )
-        changed = True
+    # 2. Dự phòng khi chuỗi 2 ký tự VNI bị Word cắt qua biên 2 thẻ <w:t> liên tiếp
+    rejoined_txt = "".join((t_el.text or "") for t_el in t_nodes)
+    _, para_enc = convert_legacy_vn_to_unicode(rejoined_txt)
+    if para_enc == "TCVN3":
+        for t_el in t_nodes:
+            old_s = t_el.text or ""
+            if not old_s:
+                continue
+            new_s = _nfc(old_s.translate(_TCVN3_TRANS))
+            if new_s != old_s:
+                _set_t_node_text(t_el, new_s)
+                changed = True
+    elif para_enc == "VNI":
+        for idx in range(len(t_nodes) - 1):
+            left_s = t_nodes[idx].text or ""
+            right_s = t_nodes[idx + 1].text or ""
+            if left_s and right_s:
+                pair = left_s[-1] + right_s[0]
+                if pair in _VNI_MAP:
+                    _set_t_node_text(t_nodes[idx], left_s[:-1] + _VNI_MAP[pair])
+                    _set_t_node_text(t_nodes[idx + 1], right_s[1:])
+                    changed = True
+        for t_el in t_nodes:
+            old_s = t_el.text or ""
+            if not old_s:
+                continue
+            new_s = _nfc(_VNI_TOKEN_RE.sub(lambda m: _VNI_MAP[m.group(0)], old_s))
+            if new_s != old_s:
+                _set_t_node_text(t_el, new_s)
+                changed = True
+
+    # Làm sạch khoảng trắng an toàn trên từng <w:t>
+    for t_el in t_nodes:
+        old_s = t_el.text
+        if not old_s:
+            continue
+        new_s = _collapse_inline_spaces_safe(old_s, replace_em_dash=replace_em_dash)
+        if new_s != old_s:
+            _set_t_node_text(t_el, new_s)
+            changed = True
+
+    # Xóa khoảng trắng dư ở cuối <w:t> trước khi <w:t> kế tiếp bắt đầu ngay bằng dấu câu (.,;:!?)
+    for idx in range(len(t_nodes) - 1):
+        left_s = t_nodes[idx].text or ""
+        right_s = t_nodes[idx + 1].text or ""
+        if left_s.endswith(" ") and right_s[:1] in ".,;:!?":
+            trimmed = left_s.rstrip(" ")
+            _set_t_node_text(t_nodes[idx], trimmed)
+            changed = True
+
+    # Sửa chữ viết hoa 'Ngày ... Tháng ... Năm ...' trong địa danh về viết thường theo NĐ 30 (hỗ trợ cả đoạn nhiều run)
+    cur_full = "".join((t_el.text or "") for t_el in t_nodes)
+    m_date = re.search(
+        r",\s*(?:Ngày|NGÀY)\s+\d{1,2}\s+(?:Tháng|THÁNG)\s+\d{1,2}\s+(?:Năm|NĂM)\s+\d{4}",
+        cur_full,
+    )
+    if m_date:
+        for t_el in t_nodes:
+            old_s = t_el.text or ""
+            if not old_s:
+                continue
+            new_s = re.sub(r"\b(?:Ngày|NGÀY)\b(?=\s+\d{1,2})", "ngày", old_s)
+            new_s = re.sub(r"\b(?:Tháng|THÁNG)\b(?=\s+\d{1,2})", "tháng", new_s)
+            new_s = re.sub(r"\b(?:Năm|NĂM)\b(?=\s+\d{4})", "năm", new_s)
+            if new_s != old_s:
+                _set_t_node_text(t_el, new_s)
+                changed = True
 
     return changed
 
@@ -738,6 +1021,7 @@ def apply_docx_nd30(
     fix_font_tnr: bool = True,
     clean_whitespace: bool = True,
     expected_sha256: str = "",
+    replace_em_dash: bool = False,
 ) -> Dict[str, Any]:
     """
     Chuẩn hóa file .docx theo NĐ 30/2020/NĐ-CP (100% offline):
@@ -765,53 +1049,70 @@ def apply_docx_nd30(
             for sec in doc.sections:
                 pw = round(sec.page_width.mm, 1) if sec.page_width else 0.0
                 ph = round(sec.page_height.mm, 1) if sec.page_height else 0.0
+                top = round(sec.top_margin.mm, 1) if sec.top_margin else 0.0
+                bot = round(sec.bottom_margin.mm, 1) if sec.bottom_margin else 0.0
+                left = round(sec.left_margin.mm, 1) if sec.left_margin else 0.0
+                right = round(sec.right_margin.mm, 1) if sec.right_margin else 0.0
+                size_ok, margin_ok = _is_section_margins_nd30_ok(pw, ph, top, bot, left, right)
+                if size_ok and margin_ok:
+                    continue  # Section đã đạt chuẩn A4 & lề NĐ 30 -> không ép sửa, không đếm khống
+
                 if pw > ph and pw > 0:
-                    # Giữ trang ngang A4 (297 x 210)
+                    # Trang ngang A4 (297 x 210): đóng gáy mép trên 30mm, dưới 15mm, trái/phải 20mm để bảng rộng không tràn trang
                     sec.page_width = Mm(297)
                     sec.page_height = Mm(210)
+                    sec.top_margin = Mm(30)
+                    sec.bottom_margin = Mm(15)
+                    sec.left_margin = Mm(20)
+                    sec.right_margin = Mm(20)
                 else:
                     sec.page_width = Mm(210)
                     sec.page_height = Mm(297)
-                sec.top_margin = Mm(20)
-                sec.bottom_margin = Mm(20)
-                sec.left_margin = Mm(30)
-                sec.right_margin = Mm(15)
+                    sec.top_margin = Mm(20)
+                    sec.bottom_margin = Mm(20)
+                    sec.left_margin = Mm(30)
+                    sec.right_margin = Mm(15)
                 fixed_sections += 1
 
         if fix_font_tnr:
+            normal_font = None
             try:
                 normal_style = doc.styles["Normal"]
-                if normal_style.font.name != "Times New Roman":
+                normal_font = normal_style.font.name
+                if normal_font != "Times New Roman":
                     normal_style.font.name = "Times New Roman"
+                    normal_font = "Times New Roman"
                     fixed_fonts += 1
             except Exception:
                 pass
             for _, para in _iter_all_docx_paragraphs(doc):
                 for r in para.runs:
-                    if r.text and r.font.name and r.font.name.lower() != "times new roman":
+                    if not (r.text and r.text.strip()):
+                        continue
+                    eff_font = _effective_run_font_name(r, para, normal_font)
+                    if eff_font and eff_font.lower() != "times new roman":
                         r.font.name = "Times New Roman"
                         fixed_fonts += 1
 
         if clean_whitespace:
             for _, para in _iter_all_docx_paragraphs(doc):
-                if _clean_paragraph_runs_preserving_format(para):
+                if _clean_paragraph_runs_preserving_format(para, replace_em_dash=replace_em_dash):
                     fixed_paras += 1
 
-            # Xóa các đoạn trống dư ở cuối văn bản (giữ tối thiểu 1 đoạn nội dung)
+            # Xóa các đoạn trống dư ở cuối văn bản (loại trừ đoạn chứa ngắt trang/section/field/bookmark/ảnh)
             while len(doc.paragraphs) > 1:
                 last_p = doc.paragraphs[-1]
-                if not (last_p.text or "").strip() and not last_p._element.xpath(".//w:drawing|.//w:pict"):
+                if _is_removable_blank_paragraph(last_p):
                     last_p._element.getparent().remove(last_p._element)
                     removed_empty_paras += 1
                 else:
                     break
 
-            # Gộp từ 2 đoạn trống liên tiếp xuống tối đa 1 đoạn trống (chỉ trên body để không phá bảng)
+            # Gộp từ 2 đoạn trống liên tiếp xuống tối đa 1 đoạn trống (loại trừ ngắt trang/section/field/bookmark)
             streak = 0
             to_remove = []
             for b_p in doc.paragraphs:
-                is_empty = not (b_p.text or "").strip() and not b_p._element.xpath(".//w:drawing|.//w:pict")
-                if is_empty:
+                if _is_removable_blank_paragraph(b_p):
                     streak += 1
                     if streak >= 2:
                         to_remove.append(b_p._element)
@@ -846,7 +1147,10 @@ def apply_docx_nd30(
             delete_checkpoint(cp_id, cfg.checkpoint_path)
             raise
 
-        record_post_write(cp_id, cfg.checkpoint_path)
+        try:
+            record_post_write(cp_id, cfg.checkpoint_path)
+        except Exception:
+            pass
 
     return {
         "ok": True,
@@ -899,9 +1203,20 @@ def spellcheck_docx(
 
     usage_dict: Optional[Dict[str, Any]] = None
     ai_summary = ""
+    warnings: List[str] = []
+    truncated = False
 
     if include_ai and para_lines:
         validate_ai_file_limits(p, max_file_mb=max_file_mb)
+        max_spell_paras = 180
+        max_spell_chars = 35000
+        joined_head = "\n".join(para_lines[:max_spell_paras])
+        truncated = len(para_lines) > max_spell_paras or len(joined_head) > max_spell_chars
+        if truncated:
+            warnings.append(
+                f"Văn bản dài ({len(para_lines)} đoạn); lớp AI ngữ nghĩa chỉ kiểm tra {min(len(para_lines), max_spell_paras)} đoạn đầu "
+                f"(tối đa {max_spell_chars:,} ký tự). Lớp 1 (chính tả offline) vẫn quét trọn 100% văn bản."
+            )
         system_prompt = (
             "Bạn là biên tập viên văn bản hành chính & đấu thầu Việt Nam. "
             "Hãy rà soát văn bản để tìm lỗi diễn đạt lủng củng, sai ngữ cảnh hành chính, "
@@ -909,7 +1224,7 @@ def spellcheck_docx(
             "hoặc cụm từ bị ghép biến lỗi sau khi trộn mẫu Word. "
             "Trả về DUY NHẤT một đối tượng JSON hợp lệ."
         )
-        doc_snippet = "\n".join(para_lines[:180])[:35000]
+        doc_snippet = joined_head[:max_spell_chars]
         user_prompt = f"""Kiểm tra ngữ nghĩa và văn phong hành chính cho tệp '{p.name}':
 
 NỘI DUNG VĂN BẢN:
@@ -974,6 +1289,8 @@ NỘI DUNG VĂN BẢN:
         "file_path": str(p),
         "checked_paragraphs": checked_paras,
         "issues_count": len(issues),
+        "truncated": truncated,
+        "warnings": warnings,
         "summary": ai_summary,
         "issues": issues,
         "usage": usage_dict,

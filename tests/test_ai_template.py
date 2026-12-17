@@ -278,3 +278,159 @@ def test_convert_plain_docx_to_new_template_and_api_endpoints(tmp_path):
     paras_new = [p["text"] for p in extract_docx_paragraphs(docx_path=cfg.template_path / "Opt1" / "QuyetDinhMau-Template.docx")]
     assert any("{{CDT_Ten}}" in t for t in paras_new)
     assert any("{{GiaGoiThau|number}} đồng" in t for t in paras_new)
+
+
+def test_c4_c5_c6_c9_c10_e5_e6_e7_template_security_and_xml_invariants(tmp_path):
+    """Kiểm chứng C4 (xml:space=preserve), C5 (chặn convert lỗi cú pháp / lệch sha256 / 0 thay thế), C10 (trùng tên), E5 (AlternateContent), E6 (Word field), E7 (.docx hỏng), C9 (CSRF)."""
+    import zipfile as _zf
+    from lxml import etree as _et
+
+    cfg = _setup_workspace_with_secret_row(tmp_path)
+
+    # 1. C4 + E5 + E6: Tạo .docx chứa (a) dấu cách biên run, (b) mc:AlternateContent Choice+Fallback, (c) Word field PAGE/TOC
+    rich_docx = tmp_path / "RichXmlSample.docx"
+    doc = docx.Document()
+    p_space = doc.add_paragraph()
+    p_space.add_run("950.000.000")
+    p_space.add_run(" đồng")  # bắt đầu bằng dấu cách ngay sau biến!
+    doc.save(rich_docx)
+
+    # Bơm thêm 1 đoạn có mc:AlternateContent (Choice + Fallback cùng chứa 'Bệnh viện A') và 1 đoạn có Word Field (begin..separate..end chứa 'Bệnh viện A')
+    w_ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    mc_ns = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+    extra_xml = f"""
+    <w:wrapper xmlns:w="{w_ns}" xmlns:mc="{mc_ns}">
+      <w:p>
+        <w:r>
+          <mc:AlternateContent>
+            <mc:Choice Requires="wps">
+              <w:drawing><w:txbxContent><w:p><w:r><w:t>Hộp chữ: Bệnh viện A</w:t></w:r></w:p></w:txbxContent></w:drawing>
+            </mc:Choice>
+            <mc:Fallback>
+              <w:pict><w:txbxContent><w:p><w:r><w:t>Hộp chữ: Bệnh viện A</w:t></w:r></w:p></w:txbxContent></w:pict>
+            </mc:Fallback>
+          </mc:AlternateContent>
+        </w:r>
+      </w:p>
+      <w:p>
+        <w:r><w:t xml:space="preserve">Tham chiếu mục lục: </w:t></w:r>
+        <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+        <w:r><w:instrText xml:space="preserve"> REF _Toc123 \\h </w:instrText></w:r>
+        <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+        <w:r><w:t>Bệnh viện A trong Field</w:t></w:r>
+        <w:r><w:fldChar w:fldCharType="end"/></w:r>
+        <w:r><w:t xml:space="preserve"> và ngoài Field: Bệnh viện A</w:t></w:r>
+      </w:p>
+    </w:wrapper>
+    """
+    wrapper_el = _et.fromstring(extra_xml.encode("utf-8"))
+    with _zf.ZipFile(rich_docx, "r") as zin:
+        items = [(info, zin.read(info.filename)) for info in zin.infolist()]
+    with _zf.ZipFile(rich_docx, "w", compression=_zf.ZIP_DEFLATED) as zout:
+        for info, data in items:
+            if info.filename == "word/document.xml":
+                root = _et.fromstring(data)
+                body = root.find(f"{{{w_ns}}}body")
+                sect_pr = body.find(f"{{{w_ns}}}sectPr")
+                insert_idx = list(body).index(sect_pr) if sect_pr is not None else len(body)
+                for child_p in list(wrapper_el):
+                    body.insert(insert_idx, child_p)
+                    insert_idx += 1
+                data = _et.tostring(root, xml_declaration=True, encoding="UTF-8", standalone="yes")
+            zout.writestr(info, data)
+
+    # E5: extract_docx_paragraphs KHÔNG đếm trùng nhánh mc:Fallback (chỉ 1 đoạn 'Hộp chữ: Bệnh viện A')
+    extracted = extract_docx_paragraphs(rich_docx)
+    textbox_paras = [p["text"] for p in extracted if "Hộp chữ:" in p["text"]]
+    assert len(textbox_paras) == 1
+    # E6: Vùng kết quả trong Word Field ('Bệnh viện A trong Field') bị loại khỏi văn bản có thể sửa
+    field_paras = [p["text"] for p in extracted if "Tham chiếu mục lục:" in p["text"]]
+    assert len(field_paras) == 1
+    assert "trong Field" not in field_paras[0]
+
+    # Chạy convert_docx_to_template_save:
+    out_rich_tpl = tmp_path / "RichXmlSample-Template.docx"
+    rich_sha = __import__("kisorlib.checkpoint", fromlist=["_sha256_file"])._sha256_file(rich_docx)
+
+    # C5: Chặn khi cú pháp Jinja2 bị lỗi ({% if chưa đóng)
+    with pytest.raises(ValueError, match="lỗi cú pháp Jinja2"):
+        convert_docx_to_template_save(
+            cfg=cfg,
+            source_docx_path=rich_docx,
+            output_docx_path=out_rich_tpl,
+            replacements=[{"old_text": "950.000.000", "new_text": "{% if GiaGoiThau > 0 %}{{GiaGoiThau}}"}],
+            expected_source_sha256=rich_sha,
+        )
+    assert not out_rich_tpl.exists()
+
+    # C5: Chặn khi expected_source_sha256 lệch hoặc không khớp chuỗi nào (0 thay thế)
+    with pytest.raises(ValueError, match="đã bị thay đổi"):
+        convert_docx_to_template_save(
+            cfg=cfg,
+            source_docx_path=rich_docx,
+            output_docx_path=out_rich_tpl,
+            replacements=[{"old_text": "950.000.000", "new_text": "{{GiaGoiThau|number}}"}],
+            expected_source_sha256="stale_sha256",
+        )
+    with pytest.raises(ValueError, match="Không tìm thấy đoạn văn bản nào khớp"):
+        convert_docx_to_template_save(
+            cfg=cfg,
+            source_docx_path=rich_docx,
+            output_docx_path=out_rich_tpl,
+            replacements=[{"old_text": "CHUỖI_KHÔNG_TỒN_TẠI", "new_text": "{{CDT_Ten}}"}],
+            expected_source_sha256=rich_sha,
+        )
+
+    # Hợp lệ: thay '950.000.000 ' -> '{{GiaGoiThau|number}} ' (có dấu cách cuối -> phải gắn xml:space="preserve")
+    # và thay 'Bệnh viện A' -> '{{CDT_Ten}}' (sửa cả Choice & Fallback nhưng chỉ đếm 1 cho hộp chữ + 1 ngoài Field = 2, giữ nguyên trong Field!)
+    conv_ok = convert_docx_to_template_save(
+        cfg=cfg,
+        source_docx_path=rich_docx,
+        output_docx_path=out_rich_tpl,
+        replacements=[
+            {"old_text": "950.000.000 ", "new_text": "{{GiaGoiThau|number}} "},
+            {"old_text": "Bệnh viện A", "new_text": "{{CDT_Ten}}"},
+        ],
+        expected_source_sha256=rich_sha,
+    )
+    assert conv_ok["ok"] is True
+    assert conv_ok["total_replacements"] == 3  # 1 giá + 1 hộp chữ (Choice, không đếm đúp Fallback) + 1 ngoài Field
+
+    with _zf.ZipFile(out_rich_tpl, "r") as zchk:
+        doc_xml = zchk.read("word/document.xml").decode("utf-8")
+    # C4: thẻ <w:t> chứa '{{GiaGoiThau|number}} ' có xml:space="preserve"
+    assert 'xml:space="preserve">{{GiaGoiThau|number}} </w:t>' in doc_xml
+    # E5: Cả Choice và Fallback đều đã được cập nhật sang {{CDT_Ten}}, không còn sót 'Hộp chữ: Bệnh viện A'
+    assert "Hộp chữ: Bệnh viện A" not in doc_xml
+    # E6: Kết quả bên trong Word Field vẫn nguyên vẹn 'Bệnh viện A trong Field'
+    assert "Bệnh viện A trong Field" in doc_xml
+
+    # 2. C10: Hai thư mục con Opt1 và Opt2 cùng có 'TrungTen.docx' -> tìm không kèm option phải từ chối để tránh vá nhầm file
+    opt2_dir = cfg.template_path / "Opt2"
+    opt2_dir.mkdir(parents=True)
+    docx.Document().save(cfg.template_path / "Opt1" / "TrungTen.docx")
+    docx.Document().save(opt2_dir / "TrungTen.docx")
+    from kisorlib.ai_template import resolve_template_docx_path
+
+    with pytest.raises(ValueError, match="trùng tên"):
+        resolve_template_docx_path(cfg, option="", template_name="TrungTen")
+
+    # 3. E7 + C9: File .docx hỏng trả HTTP 400 thân thiện (không 500); request CSRF từ Origin lạ trả 403
+    corrupt_docx = tmp_path / "HongKhongPhaiZip.docx"
+    corrupt_docx.write_bytes(b"Day khong phai la file zip docx")
+    with patch("api.load_config", return_value=cfg):
+        r_corrupt = client.post(
+            "/ai/template/convert-preview",
+            headers={"X-AI-API-Key": "k"},
+            json={"source_docx_path": str(corrupt_docx), "option": "Opt1"},
+        )
+        assert r_corrupt.status_code == 400
+        assert "không phải file Word" in r_corrupt.json()["detail"]
+
+        r_csrf = client.post(
+            "/ai/template/apply-patch",
+            headers={"Origin": "https://malicious.site"},
+            json={"template_path": str(rich_docx), "patches": [{"old_text": "a", "new_text": "b"}]},
+        )
+        assert r_csrf.status_code == 403
+

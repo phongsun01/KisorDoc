@@ -15,23 +15,62 @@ import re
 from .goi import GoiDaParse
 
 TANG = ("A_truoc_dong_thau", "B_doi_chieu_ky_hd", "C_loai_thang")
-_MUC1 = re.compile(r"Mục 1\.\s*Đánh giá tính hợp lệ của E-HSDT", re.IGNORECASE)
-_HET_MUC1 = re.compile(r"^\s*(?:Mục 2\b|Nhà thầu có E-HSDT hợp lệ)", re.IGNORECASE)
+_MUC1 = re.compile(r"^Mục\s+1\.\s*Đánh giá tính hợp lệ của E-HSDT\b", re.IGNORECASE)
+_HET_MUC1 = re.compile(
+    r"^\s*(?:Mục\s+[2-9]\d*\b|Chương\s+(?:[IVXLC]+|\d+)\b|Phần\s+\d+\b|Nhà thầu có E-HSDT hợp lệ)",
+    re.IGNORECASE,
+)
+_TOC_DOTS = re.compile(r"\.{4,}\s*\d+\s*$")
 _KHOAN = re.compile(r"^\s*(\d+)\.\s+\S")
 
 
 def muc1_hop_le(goi: GoiDaParse) -> list[dict]:
-    """Các khoản của Mục 1 Chương III: [{block_id, quote, noi_dung}]. Rỗng nếu không thấy mục."""
+    """Các khoản của Mục 1 Chương III (chỉ quét PDF webform `WF` trong vùng Chương III, bỏ qua mục lục)."""
+    wf_blocks = goi.theo_tai_lieu.get("WF") or [k for k in goi.khoi.values() if k.tai_lieu == "WF"]
+    if not wf_blocks:
+        return []
+
+    ban_do = goi.summary.get("ban_do_trang") or {}
+    min_page: int | None = None
+    max_page: int | None = None
+    if "chuong_2_ebdl" in ban_do:
+        min_page = ban_do["chuong_2_ebdl"]["den"]
+    if "chuong_3_muc_2" in ban_do:
+        max_page = ban_do["chuong_3_muc_2"]["tu"]
+    elif "chuong_3_muc_3_4_stub" in ban_do:
+        max_page = ban_do["chuong_3_muc_3_4_stub"]["tu"]
+    elif "chuong_4_mau_01" in ban_do:
+        max_page = ban_do["chuong_4_mau_01"]["tu"]
+
+    toc_pages: set[int] = {
+        k.trang for k in wf_blocks if k.trang is not None and "MỤC LỤC" in k.van_ban.upper()
+    }
+
     out: list[dict] = []
     trong = False
-    for k in goi.khoi.values():
+    for k in wf_blocks:
+        if k.trang is not None:
+            if not trong and k.trang in toc_pages:
+                continue
+            if min_page is not None and k.trang < min_page:
+                continue
+            if max_page is not None and k.trang > max_page:
+                if trong:
+                    break
+                continue
         t = " ".join(k.van_ban.split())
+        if not t or _TOC_DOTS.search(t):
+            continue
         if not trong:
             trong = bool(_MUC1.search(t))
             continue
         if _HET_MUC1.match(t):
             break
-        if _KHOAN.match(t):
+        m_khoan = _KHOAN.match(t)
+        if m_khoan:
+            so_khoan = int(m_khoan.group(1))
+            if so_khoan > 25:  # Mục 1 hợp lệ chỉ gồm ~8-12 khoản; vượt ngưỡng là mốc dừng bị biến dạng
+                break
             out.append({"block_id": k.block_id, "quote": t, "noi_dung": t})
         elif out and not re.match(r"^\d+\s+\D", t):  # đoạn nối tiếp khoản trước (bỏ chú thích chân trang "1 Trường hợp...")
             out[-1]["noi_dung"] += " " + t

@@ -71,8 +71,11 @@ except ImportError:
 # ──────────────────────────────────────────────────────────────────────────────
 
 W_NS  = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+MC_NS = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+XML_SPACE_ATTR = "{http://www.w3.org/XML/1998/namespace}space"
 W     = f"{{{W_NS}}}"
-NAMESPACES = {"w": W_NS}
+NAMESPACES = {"w": W_NS, "mc": MC_NS}
+_FIELD_BOUNDARY_CHAR = "\ufffc"
 
 # Các file XML bên trong .docx cần xử lý
 _TARGET_XML_PATTERNS = ("document", "header", "footer", "footnote", "endnote")
@@ -222,15 +225,89 @@ def load_mapping(
 # XML paragraph helpers
 # ──────────────────────────────────────────────────────────────────────────────
 
+def _is_inside_mc_fallback(node) -> bool:
+    """Kiểm tra phần tử XML có nằm trong nhánh mc:Fallback (bản sao dự phòng của TextBox/Shape) không."""
+    for anc in node.iterancestors():
+        if isinstance(anc.tag, str) and anc.tag.endswith("}Fallback"):
+            return True
+    return False
+
+
+def _set_t_node_text(t_node, new_text: str) -> None:
+    """Gán text cho thẻ <w:t> và tự động bật xml:space='preserve' khi có dấu cách đầu/cuối hoặc khoảng trắng kép."""
+    t_node.text = new_text
+    if new_text and (new_text[0].isspace() or new_text[-1].isspace() or "  " in new_text):
+        t_node.set(XML_SPACE_ATTR, "preserve")
+
+
+def _iter_editable_t_nodes(p_node):
+    """
+    Duyệt các thẻ <w:t> trong một <w:p> theo thứ tự văn bản, BỎ QUA vùng kết quả hiển thị động
+    của Word Field (giữa w:fldCharType='separate' và 'end', hoặc bên trong w:fldSimple) như TOC, REF, PAGE.
+    Yield: (t_node, is_field_boundary).
+    """
+    fld_char_tag = f"{W}fldChar"
+    fld_char_type_attr = f"{W}fldCharType"
+    fld_simple_tag = f"{W}fldSimple"
+    p_tag = f"{W}p"
+    t_tag = f"{W}t"
+
+    field_stack: list[str] = []  # "instr" | "result"
+    emitted_boundary = False
+
+    for el in p_node.iter():
+        if el is not p_node:
+            # Không đi xuyên vào đoạn văn <w:p> con nằm lồng bên trong hộp chữ <w:txbxContent>
+            nearest_p = next((anc for anc in el.iterancestors() if anc.tag == p_tag), None)
+            if nearest_p is not p_node:
+                continue
+        tag = el.tag
+        if not isinstance(tag, str):
+            continue
+        if tag == fld_char_tag:
+            ftype = (el.get(fld_char_type_attr) or "").lower()
+            if ftype == "begin":
+                field_stack.append("instr")
+            elif ftype == "separate" and field_stack:
+                field_stack[-1] = "result"
+            elif ftype == "end" and field_stack:
+                field_stack.pop()
+                emitted_boundary = False
+            continue
+
+        if tag != t_tag:
+            continue
+
+        # Bỏ qua nếu nằm trong w:fldSimple hoặc trong vùng kết quả của complex field
+        in_fld_simple = any(
+            isinstance(anc.tag, str) and anc.tag == fld_simple_tag
+            for anc in el.iterancestors()
+            if anc is not p_node
+        )
+        in_fld_result = "result" in field_stack
+        if in_fld_simple or in_fld_result:
+            if not emitted_boundary:
+                yield None, True
+                emitted_boundary = True
+            continue
+
+        emitted_boundary = False
+        yield el, False
+
+
 def _reconstruct(p_node) -> tuple[str, list[tuple]]:
     """
-    Ghép text tất cả <w:t> trong paragraph.
+    Ghép text tất cả <w:t> có thể sửa trong paragraph (bỏ qua vùng field result TOC/REF/PAGE).
     Trả về (full_text, offset_map).
     offset_map[i] = (r_node, char_offset_in_t, t_node)
     """
     full_text  = ""
     offset_map = []
-    for t_node in p_node.xpath(".//w:t", namespaces=NAMESPACES):
+    for t_node, is_boundary in _iter_editable_t_nodes(p_node):
+        if is_boundary:
+            full_text += _FIELD_BOUNDARY_CHAR
+            offset_map.append((None, -1, None))
+            continue
         r_node = t_node.getparent()
         t_text = t_node.text or ""
         for i, _ in enumerate(t_text):
@@ -258,28 +335,30 @@ def _apply_replacement(
 ) -> None:
     """
     Ghi placeholder vào XML span (start_t, start_offset) → (end_t, end_offset).
-    Giữ nguyên formatting, chỉ sửa nội dung text.
+    Giữ nguyên formatting, tự động gắn xml:space='preserve' để Word không nuốt dấu cách ở biên run.
     """
+    if start_t is None or end_t is None:
+        return
     if start_t is end_t:
         # Nằm gọn trong 1 thẻ <w:t>
         t = start_t.text or ""
-        start_t.text = t[:start_offset] + placeholder + t[start_offset + len(sample):]
+        _set_t_node_text(start_t, t[:start_offset] + placeholder + t[start_offset + len(sample):])
     else:
         # Vắt ngang nhiều run
         st = start_t.text or ""
-        start_t.text = st[:start_offset] + placeholder
+        _set_t_node_text(start_t, st[:start_offset] + placeholder)
 
-        all_t = p_node.xpath(".//w:t", namespaces=NAMESPACES)
+        all_t = [t_el for t_el, is_b in _iter_editable_t_nodes(p_node) if not is_b and t_el is not None]
         try:
             si = all_t.index(start_t)
             ei = all_t.index(end_t)
             for mid in range(si + 1, ei):
-                all_t[mid].text = ""
+                _set_t_node_text(all_t[mid], "")
         except ValueError:
             pass
 
         et = end_t.text or ""
-        end_t.text = et[end_offset + 1:]   # trim phần đã dùng, giữ hậu tố
+        _set_t_node_text(end_t, et[end_offset + 1:])   # trim phần đã dùng, giữ hậu tố
 
 
 # ──────────────────────────────────────────────────────────────────────────────

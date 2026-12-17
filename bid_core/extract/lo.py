@@ -6,7 +6,9 @@ LLM (trong phiên Claude Code) đọc từng lô và trả JSON theo `references
 
 from __future__ import annotations
 
+import hashlib
 import json
+import shutil
 from pathlib import Path
 
 from bid_core.parser.package import CHUNK_TITLES
@@ -22,6 +24,30 @@ NGAN_SACH_KY_TU = 30_000  # ~10k token tiếng Việt mỗi lô
 
 def extract_dir(goi: GoiDaParse) -> Path:
     return goi.parsed_dir / "extract"
+
+
+def compute_lo_sha256(goi: GoiDaParse, block_ids: list[str]) -> str:
+    """Băm tất định nội dung khối + cấu hình phần/lô + phiên bản prompt của một lô."""
+    payload = {
+        "phien_ban_prompt": PHIEN_BAN_PROMPT,
+        "phan_lo": goi.phan_lo,
+        "blocks": [[bid, goi.khoi[bid].van_ban] for bid in block_ids if bid in goi.khoi],
+    }
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def is_cached_lo_valid(llm_json_path: Path, expected_sha256: str) -> bool:
+    """Kiểm tra file cache `llm/<lo>.json` có đọc được và khớp đúng `content_sha256` của lô hiện tại không."""
+    if not llm_json_path.is_file() or not expected_sha256:
+        return False
+    try:
+        data = json.loads(llm_json_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    return data.get("lo_sha256") == expected_sha256
 
 
 def chia_lo(goi: GoiDaParse, ngan_sach: int = NGAN_SACH_KY_TU) -> list[dict]:
@@ -43,6 +69,7 @@ def chia_lo(goi: GoiDaParse, ngan_sach: int = NGAN_SACH_KY_TU) -> list[dict]:
             los.append({
                 "id": f"{chunk}__{i}", "chunk": chunk, "block_ids": g,
                 "so_ky_tu": sum(len(goi.khoi[b].van_ban) for b in g),
+                "content_sha256": compute_lo_sha256(goi, g),
             })
     return los
 
@@ -89,9 +116,24 @@ def prepare(pkg_dir: str | Path, ngan_sach: int = NGAN_SACH_KY_TU) -> dict:
     """Ghi `_parsed/extract/lo/<id>.md` + `manifest.json`; trả danh sách lô cần LLM đọc."""
     goi = load_goi(pkg_dir)
     ed = extract_dir(goi)
-    (ed / "lo").mkdir(parents=True, exist_ok=True)
-    (ed / "llm").mkdir(exist_ok=True)
+    lo_dir = ed / "lo"
+    llm_dir = ed / "llm"
+    lo_dir.mkdir(parents=True, exist_ok=True)
+    llm_dir.mkdir(exist_ok=True)
     los = chia_lo(goi, ngan_sach)
+    valid_lo_map = {lo["id"]: lo["content_sha256"] for lo in los}
+
+    # Dọn các file lo/*.md mồ côi khi số lô giảm và chuyển kết quả llm/*.json cũ/lệch hash sang _stale
+    for old_md in lo_dir.glob("*.md"):
+        if old_md.stem not in valid_lo_map:
+            old_md.unlink(missing_ok=True)
+    for old_json in llm_dir.glob("*.json"):
+        exp_sha = valid_lo_map.get(old_json.stem)
+        if not exp_sha or not is_cached_lo_valid(old_json, exp_sha):
+            stale_dir = llm_dir / "_stale"
+            stale_dir.mkdir(exist_ok=True)
+            shutil.move(str(old_json), str(stale_dir / old_json.name))
+
     mat_hang = ranh_gioi(goi)
     (ed / "mat_hang.json").write_text(json.dumps(mat_hang, ensure_ascii=False, indent=1), encoding="utf-8")
     pp = nhan_dien(goi)
@@ -99,10 +141,10 @@ def prepare(pkg_dir: str | Path, ngan_sach: int = NGAN_SACH_KY_TU) -> dict:
     for lo in los:
         dem[lo["chunk"]] = dem.get(lo["chunk"], 0) + 1
     for lo in los:
-        p = ed / "lo" / f"{lo['id']}.md"
+        p = lo_dir / f"{lo['id']}.md"
         p.write_text(_lo_markdown(goi, lo, dem[lo["chunk"]], mat_hang), encoding="utf-8")
         lo["file"] = str(p)
-        lo["da_co_ket_qua"] = (ed / "llm" / f"{lo['id']}.json").exists()
+        lo["da_co_ket_qua"] = is_cached_lo_valid(llm_dir / f"{lo['id']}.json", lo["content_sha256"])
     manifest = {
         "ma_tbmt": goi.ma_tbmt, "phien_ban_prompt": PHIEN_BAN_PROMPT, "huong_dan": HUONG_DAN,
         "phan_lo": goi.phan_lo, "lo": los,
@@ -113,8 +155,11 @@ def prepare(pkg_dir: str | Path, ngan_sach: int = NGAN_SACH_KY_TU) -> dict:
         "thu_muc": str(ed),
         "phuong_phap_danh_gia": pp["mo_ta"], "pham_vi_mvp": pp["pham_vi_mvp"],
         "so_mat_hang_chuong_v_pdf": len(mat_hang),
-        "lo": [{k: lo[k] for k in ("id", "chunk", "file", "so_ky_tu", "da_co_ket_qua")} | {"so_khoi": len(lo["block_ids"])}
-               for lo in los],
+        "lo": [
+            {k: lo[k] for k in ("id", "chunk", "file", "so_ky_tu", "da_co_ket_qua", "content_sha256")}
+            | {"so_khoi": len(lo["block_ids"])}
+            for lo in los
+        ],
     }
 
 
