@@ -29,7 +29,14 @@ from bid_core.extract import check as bid_extract_check
 from bid_core.extract import checklist as bid_checklist
 from bid_core.extract.goi import GoiDaParse, load_goi
 from bid_core.extract.kiem import save_lo
-from bid_core.extract.lo import NGAN_SACH_KY_TU, compute_lo_sha256, extract_dir, load_manifest, prepare
+from bid_core.extract.lo import (
+    NGAN_SACH_KY_TU,
+    compute_lo_sha256,
+    extract_dir,
+    kiem_manifest_khop_goi,
+    load_manifest,
+    prepare,
+)
 from bid_core.extract.mat_hang import ranh_gioi
 from bid_core.extract.phuong_phap import PHUONG_THUC, nhan_dien
 from bid_core.extract.xuat import LOAI_CO
@@ -513,12 +520,13 @@ def extract_hsmt_batch(
 
     goi = load_goi(p_dir)
     man = load_manifest(goi)
+    kiem_manifest_khop_goi(goi, man)
     lo_entry = next((x for x in man.get("lo", []) if x["id"] == clean_lo_id), None)
     if lo_entry is None:
         valid_ids = [x["id"] for x in man.get("lo", [])]
         raise ValueError(f"Không tìm thấy lô '{clean_lo_id}'. Danh sách lô hợp lệ: {valid_ids}")
 
-    expected_lo_sha = lo_entry.get("content_sha256") or compute_lo_sha256(goi, list(lo_entry.get("block_ids") or []))
+    expected_lo_sha = compute_lo_sha256(goi, list(lo_entry.get("block_ids") or []))
     ed = extract_dir(goi)
     saved_llm_path = ed / "llm" / f"{clean_lo_id}.json"
     if saved_llm_path.is_file() and not force:
@@ -526,7 +534,12 @@ def extract_hsmt_batch(
             existing_data = json.loads(saved_llm_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             existing_data = None
-        if isinstance(existing_data, dict) and existing_data.get("lo_sha256") == expected_lo_sha:
+        if (
+            isinstance(existing_data, dict)
+            and bool(expected_lo_sha)
+            and existing_data.get("lo_sha256") == expected_lo_sha
+            and lo_entry.get("content_sha256") == expected_lo_sha
+        ):
             saved_check = save_lo(p_dir, clean_lo_id, existing_data)
             if saved_check.get("ok"):
                 cache_warnings: List[str] = []

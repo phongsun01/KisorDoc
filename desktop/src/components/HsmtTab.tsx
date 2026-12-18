@@ -43,7 +43,7 @@ interface HsmtTabProps {
   onGoSettings: () => void;
   onAfterExcelWrite: () => void;
   onUndoCheckpoint: (checkpointId: string) => Promise<void>;
-  addToast: (type: "success" | "error" | "info", message: string) => void;
+  addToast: (type: "success" | "error" | "info" | "warn", message: string) => void;
 }
 
 const CHUNK_LABELS: Record<string, string> = {
@@ -231,6 +231,7 @@ export function HsmtTab({
         "success",
         `${res.action === "updated" ? "Đã cập nhật" : "Đã thêm mới"} dòng ${res.row_index} vào ${res.file} (${res.sheet}).`
       );
+      (res.warnings || []).forEach((w) => addToast("warn", w));
     } catch (e) {
       addToast("error", `Lỗi ghi dữ liệu vào Excel: ${e}`);
     } finally {
@@ -1461,42 +1462,59 @@ export function HsmtTab({
               </div>
 
               {pushResult && (
-                <div
-                  className="conn-banner ok"
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    flexWrap: "wrap",
-                    gap: "8px",
-                  }}
-                >
-                  <span>
-                    <strong>
-                      ✓ {pushResult.action === "updated" ? "Đã cập nhật" : "Đã thêm mới"} dòng{" "}
-                      {pushResult.row_index}
-                    </strong>{" "}
-                    trong <code>{pushResult.file}</code> ({pushResult.sheet}) —{" "}
-                    {pushResult.written_columns.length} cột đã ghi.
-                  </span>
-                  {pushResult.checkpoint_id && (
-                    <button
-                      type="button"
-                      className="secondary-btn sm-btn"
-                      disabled={undoing}
-                      onClick={async () => {
-                        setUndoing(true);
-                        try {
-                          await onUndoCheckpoint(pushResult.checkpoint_id!);
-                          setPushResult(null);
-                        } finally {
-                          setUndoing(false);
-                        }
+                <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                  <div
+                    className="conn-banner ok"
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      flexWrap: "wrap",
+                      gap: "8px",
+                    }}
+                  >
+                    <span>
+                      <strong>
+                        ✓ {pushResult.action === "updated" ? "Đã cập nhật" : "Đã thêm mới"} dòng{" "}
+                        {pushResult.row_index}
+                      </strong>{" "}
+                      trong <code>{pushResult.file}</code> ({pushResult.sheet}) —{" "}
+                      {pushResult.written_columns.length} cột đã ghi.
+                    </span>
+                    {pushResult.checkpoint_id && (
+                      <button
+                        type="button"
+                        className="secondary-btn sm-btn"
+                        disabled={undoing}
+                        onClick={async () => {
+                          setUndoing(true);
+                          try {
+                            await onUndoCheckpoint(pushResult.checkpoint_id!);
+                            setPushResult(null);
+                          } finally {
+                            setUndoing(false);
+                          }
+                        }}
+                      >
+                        <RotateCcw size={13} /> Hoàn tác 1 click
+                      </button>
+                    )}
+                  </div>
+                  {(pushResult.warnings || []).map((w, idx) => (
+                    <div
+                      key={idx}
+                      style={{
+                        fontSize: "12.5px",
+                        color: "#b45309",
+                        background: "rgba(245, 158, 11, 0.1)",
+                        border: "1px solid rgba(245, 158, 11, 0.35)",
+                        borderRadius: "8px",
+                        padding: "8px 12px",
                       }}
                     >
-                      <RotateCcw size={13} /> Hoàn tác 1 click
-                    </button>
-                  )}
+                      ⚠️ {w}
+                    </div>
+                  ))}
                 </div>
               )}
             </div>

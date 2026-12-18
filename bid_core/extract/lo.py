@@ -168,3 +168,44 @@ def load_manifest(goi: GoiDaParse) -> dict:
     if not p.exists():
         raise FileNotFoundError(f"Chưa chia lô. Chạy trước: bid extract-prepare {goi.parsed_dir.parent}")
     return json.loads(p.read_text(encoding="utf-8"))
+
+
+def kiem_manifest_khop_goi(goi: GoiDaParse, man: dict) -> None:
+    """Đảm bảo `manifest.json` đồng bộ 100% với bản `_parsed/` hiện tại (cấu trúc khối, phần/lô, phiên bản prompt, hash lô)."""
+    if man.get("phien_ban_prompt") != PHIEN_BAN_PROMPT:
+        raise ValueError(
+            f"Phiên bản hướng dẫn trong manifest.json ({man.get('phien_ban_prompt')}) khác phiên bản hiện tại "
+            f"({PHIEN_BAN_PROMPT}). Vui lòng chạy lại bước Chia lô (/hsmt/prepare)."
+        )
+    if (man.get("phan_lo") or []) != (goi.phan_lo or []):
+        raise ValueError(
+            "Danh sách phần/lô của gói đã thay đổi so với lần Chia lô trước. "
+            "Vui lòng chạy lại bước Chia lô (/hsmt/prepare)."
+        )
+    man_blocks_by_chunk: dict[str, list[str]] = {}
+    for lo in man.get("lo", []):
+        bids = list(lo.get("block_ids") or [])
+        missing = [b for b in bids if b not in goi.khoi]
+        if missing:
+            raise ValueError(
+                f"Danh sách lô trong manifest.json không khớp với bản parse hiện tại (lô '{lo.get('id')}' có khối "
+                f"{missing[0]} không còn tồn tại). Vui lòng chạy lại bước Chia lô (/hsmt/prepare)."
+            )
+        live_sha = compute_lo_sha256(goi, bids)
+        if not lo.get("content_sha256") or lo.get("content_sha256") != live_sha:
+            raise ValueError(
+                f"Nội dung lô '{lo.get('id')}' trong manifest.json không có hoặc lệch mã băm so với bản parse hiện tại. "
+                "Vui lòng chạy lại bước Chia lô (/hsmt/prepare)."
+            )
+        man_blocks_by_chunk.setdefault(lo.get("chunk", ""), []).extend(bids)
+
+    live_blocks_by_chunk = {
+        chunk: [b for b in ids if b in goi.khoi]
+        for chunk, ids in goi.chunks.items()
+        if any(b in goi.khoi for b in ids)
+    }
+    if man_blocks_by_chunk != live_blocks_by_chunk:
+        raise ValueError(
+            "Tập khối các chunk của bản parse hiện tại đã thay đổi so với manifest.json. "
+            "Vui lòng chạy lại bước Chia lô (/hsmt/prepare)."
+        )

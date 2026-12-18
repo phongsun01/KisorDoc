@@ -591,3 +591,151 @@ def test_b5_b8_e2_e4_append_sparse_headers_formula_guard_and_audit_edge_cases(tm
     assert res_upd["action"] == "updated"
     assert any("giữ nguyên dữ liệu cũ" in w for w in res_upd["warnings"])
 
+
+def test_b1_mixed_6_digital_and_4_scan_appendix_pages_rescues_all_pages(tmp_path):
+    """B1 nâng cao: PDF hỗn hợp 6 trang điện tử đầy đủ (>=150 ký tự/trang) + 4 trang scan phụ lục không bị bỏ sót 4 trang scan."""
+    mixed_pdf = tmp_path / "Mixed_6Digital_4Scan.pdf"
+    long_digital = (
+        "QUYET DINH PHE DUYET KE HOACH LUA CHON NHA THAU MUA SAM VAT TU Y TE NAM 2026 "
+        "TAI BENH VIEN DA KHOA TINH VOI DAY DU NOI DUNG DIEN TU TREN TRANG SO "
+    )
+    spec = [(f"{long_digital}{i}", []) for i in range(1, 7)] + [
+        ("", [(900, 1200)]) for _ in range(4)
+    ]
+    _make_pdf_with_footer_and_images(mixed_pdf, spec)
+
+    ocr_calls = []
+
+    def _fake_winrt(image_paths, preferred_lang="vi"):
+        ocr_calls.append(len(image_paths))
+        return {
+            "language_used": "vi-VN",
+            "has_vietnamese": True,
+            "pages": [f"PHU LUC SCAN TRANG {7 + idx}" for idx in range(len(image_paths))],
+            "text": "",
+            "warnings": [],
+        }
+
+    with patch("kisorlib.ocr_offline.run_winrt_ocr_on_images", side_effect=_fake_winrt):
+        res = extract_text_offline(mixed_pdf)
+
+    assert ocr_calls == [4]  # Chỉ chạy OCR đúng 4 trang scan phụ lục, giữ nguyên 6 trang điện tử
+    assert res["method"].startswith("pypdf_mixed+winrt_ocr")
+    assert res["page_count"] == 10
+    for pno in range(1, 7):
+        assert f"--- Trang {pno} ---" in res["text"]
+        assert f"TREN TRANG SO {pno}" in res["text"]
+    for pno in range(7, 11):
+        assert f"--- Trang {pno} ---" in res["text"]
+        assert f"PHU LUC SCAN TRANG {pno}" in res["text"]
+    assert any("PDF hỗn hợp" in w for w in res["warnings"])
+
+
+def test_b5_ooxml_chart_drawing_warning_and_e2_repeat_members_audit(tmp_path):
+    """B5 + E2 nâng cao:
+    - B5: File .xlsx có `xl/charts/chartEx1.xml` hoặc `xl/drawings/drawing1.xml` (openpyxl không nạp vào `_charts`) vẫn kích hoạt cảnh báo đồ họa.
+    - E2: Quy trình Repeat (`GoiThau|TCG|GoiThau_ID`) rà soát đúng thành viên được chọn (VD thành viên thứ 2) và rà soát toàn bộ thành viên khi chưa chọn riêng.
+    """
+    import zipfile as _zf
+    from kisorlib.msc_client import write_msc_to_excel
+
+    data_dir = tmp_path / "1. Data"
+    data_dir.mkdir()
+    xlsx_path = data_dir / "DuLieuMuaSam.xlsx"
+
+    wb = openpyxl.Workbook()
+    ws_opt = wb.active
+    ws_opt.title = "Options"
+    ws_opt.append(["Key", "Value", "Sheet", "KeyId", "Show", "Type"])
+    ws_opt.append([
+        "OptRepeat",
+        "Tổ chuyên gia",
+        "GoiThau <* TCG @ GoiThau_ID",
+        "GoiThau_ID|MaTV",
+        "{GoiThau_ID} - {Tên gói thầu}|{HoTen} ({ChucVu})",
+        "Repeat",
+    ])
+
+    ws_cfg = wb.create_sheet("Config")
+    ws_cfg.append(["Option", "Key", "Value"])
+
+    ws_wf = wb.create_sheet("Workflow")
+    ws_wf.append(["Option", "Name", "File", "Condition"])
+
+    ws_gt = wb.create_sheet("GoiThau")
+    ws_gt.append(["TT", "GoiThau_ID", "Tên gói thầu", "Giá gói thầu", "Giá gói thầu chữ"])
+    ws_gt.append([1, "MS-REP-01", "Mua sắm máy siêu âm", 500_000_000, "Năm trăm triệu đồng"])
+
+    ws_tcg = wb.create_sheet("TCG")
+    ws_tcg.append(["GoiThau_ID", "MaTV", "HoTen", "ChucVu", "Đơn giá thù lao"])
+    # Thành viên 1 sạch hoàn toàn
+    ws_tcg.append(["MS-REP-01", "TV01", "Nguyễn Văn A", "Tổ trưởng", 5_000_000])
+    # Thành viên 2 có lỗi cột giá dạng chuỗi '3.500.000' -> trước đây chỉ rà dòng đầu tiên nên bỏ lọt lỗi của TV02!
+    ws_tcg.append(["MS-REP-01", "TV02", "Trần Thị B", "Thành viên", "3.500.000"])
+    wb.save(xlsx_path)
+    wb.close()
+
+    # Nhúng thêm entry `xl/charts/chartEx1.xml` (biểu đồ Excel 2016+ mà openpyxl không nạp vào ws._charts) vào file .xlsx
+    with _zf.ZipFile(xlsx_path, "a") as zf:
+        zf.writestr("xl/charts/chartEx1.xml", "<cx:chartSpace xmlns:cx='http://schemas.microsoft.com/office/drawing/2014/chartex'/>")
+
+    cfg = AppConfig(ProjectPath=str(tmp_path), DataFolder="1. Data")
+
+    # 1. Kiểm chứng B5: đẩy dữ liệu vào workbook có xl/charts/chartEx1.xml BẮT BUỘC phát cảnh báo biểu đồ
+    push_res = write_msc_to_excel(
+        cfg,
+        "DuLieuMuaSam.xlsx",
+        "GoiThau",
+        {"GoiThau_ID": "MS-REP-02", "Tên gói thầu": "Gói kiểm tra biểu đồ", "Giá gói thầu": 100_000_000},
+    )
+    assert any("biểu đồ" in w for w in push_res["warnings"])
+
+    # 2. Kiểm chứng E2 qua API `/ai/audit-package`:
+    # 2a) Chọn riêng thành viên 1 ('Nguyễn Văn A (Tổ trưởng)') -> 0 lỗi
+    with patch("api.load_config", return_value=cfg):
+        r_tv1 = client.post(
+            "/ai/audit-package",
+            json={
+                "option": "OptRepeat",
+                "package_label": "MS-REP-01 - Mua sắm máy siêu âm",
+                "include_ai": False,
+                "repeat_members": ["Nguyễn Văn A (Tổ trưởng)"],
+            },
+        )
+        assert r_tv1.status_code == 200
+        b_tv1 = r_tv1.json()
+        assert b_tv1["audited_members"] == ["Nguyễn Văn A (Tổ trưởng)"]
+        assert b_tv1["issues"] == []
+
+        # 2b) Chọn riêng thành viên 2 ('Trần Thị B (Thành viên)') -> bắt chính xác lỗi chuỗi giá ở TV02!
+        r_tv2 = client.post(
+            "/ai/audit-package",
+            json={
+                "option": "OptRepeat",
+                "package_label": "MS-REP-01 - Mua sắm máy siêu âm",
+                "include_ai": False,
+                "repeat_members": ["Trần Thị B (Thành viên)"],
+            },
+        )
+        assert r_tv2.status_code == 200
+        b_tv2 = r_tv2.json()
+        assert b_tv2["audited_members"] == ["Trần Thị B (Thành viên)"]
+        assert any("Đơn giá thù lao" in it["field"] and "3.500.000" in it["message"] for it in b_tv2["issues"])
+
+        # 2c) Không chọn riêng thành viên nào (`repeat_members=[]`) -> rà soát TOÀN BỘ cả 2 thành viên và gắn nhãn `[Trần Thị B (Thành viên)]`!
+        r_all = client.post(
+            "/ai/audit-package",
+            json={
+                "option": "OptRepeat",
+                "package_label": "MS-REP-01 - Mua sắm máy siêu âm",
+                "include_ai": False,
+                "repeat_members": [],
+            },
+        )
+        assert r_all.status_code == 200
+        b_all = r_all.json()
+        assert b_all["audited_rows_count"] == 2
+        assert len(b_all["audited_members"]) == 2
+        assert any("[Trần Thị B (Thành viên)] Đơn giá thù lao" == it["field"] for it in b_all["issues"])
+
+

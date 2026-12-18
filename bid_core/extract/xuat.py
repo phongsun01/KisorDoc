@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import re
 import shutil
+from datetime import datetime
+from difflib import SequenceMatcher
 from pathlib import Path
 
 from openpyxl import Workbook, load_workbook
@@ -46,6 +48,10 @@ LOAI_CO = {
     "bao_dam_du_thau_mau_thuan": "Mâu thuẫn bảo đảm dự thầu", "mau_04_thieu_tt134": "Mẫu 04A chưa theo TT 134",
     "phu_tung_bao_gia_an": "Phụ tùng / báo giá ẩn", "chi_phi_an_tron_goi": "Chi phí ẩn / điều chỉnh giá",
     "tien_do_dich_vu_dinh_tinh": "Tiến độ dịch vụ định tính",
+    "mua_them_thieu_so_luong": "Tùy chọn mua thêm thiếu khối lượng",
+    "phuong_phap_bi_loai": "Phương pháp đánh giá không phù hợp",
+    "vuot_30_chap_nhan_duoc": "Tiêu chí \"chấp nhận được\" vượt 30%",
+    "lech_cau_truc_tieu_chuan": "Lệch cấu trúc tiêu chuẩn kỹ thuật",
 }
 
 _HDR_FILL = PatternFill("solid", fgColor="1F4E78")
@@ -81,14 +87,68 @@ def _norm_key_part(v: object) -> str:
     return re.sub(r"\s+", " ", str(v)).strip()
 
 
-def _next_unique_key(seen: dict[str, int], raw_key: str) -> str:
-    seen[raw_key] = seen.get(raw_key, 0) + 1
-    return raw_key if seen[raw_key] == 1 else f"{raw_key}#{seen[raw_key]}"
+_BRACKET_BID_RE = re.compile(r"\[([^\[\]]+)\]\s*$")
 
 
-def _doc_du_lieu_nguoi_dung(path: Path) -> dict[str, dict]:
-    """Đọc lại toàn bộ phần người dùng đã điền trong `TSKT_SO_SANH.xlsx` cũ (Checklist, TSKT_SoSanh, Can_xem_lai)."""
-    saved: dict[str, dict] = {"checklist": {}, "tskt": {}, "can_xem_lai": {}, "has_any": False}
+def _extract_block_id_from_nguon(nguon: object) -> str:
+    s = _norm_key_part(nguon)
+    m = _BRACKET_BID_RE.search(s)
+    return m.group(1).strip() if m else s
+
+
+def _extract_yc_block_id(ma: str) -> str | None:
+    if not ma.startswith("yc:") or "|" not in ma:
+        return None
+    return ma[3:].split("|", 1)[0].strip() or None
+
+
+def _text_sim(a: object, b: object) -> float:
+    sa = _norm_key_part(a).lower()
+    sb = _norm_key_part(b).lower()
+    if not sa and not sb:
+        return 1.0
+    if not sa or not sb:
+        return 0.0
+    return SequenceMatcher(None, sa, sb).ratio()
+
+
+def _sao_luu_truoc_ghi_de(path: Path, max_keep: int = 10) -> Path | None:
+    """Sao lưu file Excel cũ trước khi ghi đè: giữ `.prev.xlsx` và xoay vòng nhiều đời trong `_backups/`."""
+    if not path.is_file():
+        return None
+    prev_path = path.with_name(f"{path.stem}.prev{path.suffix}")
+    shutil.copy2(path, prev_path)
+
+    bdir = path.parent / "_backups"
+    bdir.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    seq = 1
+    while True:
+        cand = bdir / f"{path.stem}_{ts}_{seq:02d}{path.suffix}"
+        if not cand.exists():
+            break
+        seq += 1
+    shutil.copy2(path, cand)
+
+    existing = sorted(
+        bdir.glob(f"{path.stem}_*{path.suffix}"),
+        key=lambda p: (p.stat().st_mtime, p.name),
+    )
+    if max_keep > 0 and len(existing) > max_keep:
+        for old_file in existing[: len(existing) - max_keep]:
+            old_file.unlink(missing_ok=True)
+    return cand
+
+
+def _doc_du_lieu_nguoi_dung(path: Path) -> dict:
+    """Đọc lại toàn bộ phần người dùng đã điền trong `TSKT_SO_SANH.xlsx` cũ (Checklist, TSKT_SoSanh, Can_xem_lai, mồ côi cũ)."""
+    saved: dict = {
+        "checklist": [],
+        "tskt": [],
+        "can_xem_lai": [],
+        "orphans": [],
+        "has_any": False,
+    }
     if not path.is_file():
         return saved
     try:
@@ -97,48 +157,70 @@ def _doc_du_lieu_nguoi_dung(path: Path) -> dict[str, dict]:
         return saved
     try:
         if "Checklist_NopThau" in wb.sheetnames:
-            seen: dict[str, int] = {}
             for r in wb["Checklist_NopThau"].iter_rows(min_row=2, values_only=True):
                 if not r or len(r) < 9:
                     continue
-                key = _next_unique_key(
-                    seen,
-                    f"{_norm_key_part(r[0])}|{_norm_key_part(r[3])}|{_norm_key_part(r[4])}",
-                )
                 phu_trach = "" if r[6] is None else str(r[6]).strip()
                 trang_thai = "" if r[7] is None else str(r[7]).strip()
                 han = "" if r[8] is None else str(r[8]).strip()
                 if phu_trach or (trang_thai and trang_thai != "[ ]") or han:
-                    saved["checklist"][key] = (phu_trach, trang_thai or "[ ]", han)
+                    saved["checklist"].append({
+                        "tang": _norm_key_part(r[0]),
+                        "noi_dung": _norm_key_part(r[1]),
+                        "hinh_thuc": _norm_key_part(r[2]),
+                        "nguon": _norm_key_part(r[3]),
+                        "block_id": _extract_block_id_from_nguon(r[3]),
+                        "quote": _norm_key_part(r[4]),
+                        "val": (phu_trach, trang_thai or "[ ]", han),
+                        "used": False,
+                    })
                     saved["has_any"] = True
 
         if "TSKT_SoSanh" in wb.sheetnames:
-            seen = {}
             for r in wb["TSKT_SoSanh"].iter_rows(min_row=2, values_only=True):
                 if not r or len(r) < 14:
                     continue
-                key = _next_unique_key(
-                    seen,
-                    f"{_norm_key_part(r[13])}|{_norm_key_part(r[5])}|{_norm_key_part(r[9])}",
-                )
                 de_xuat = "" if r[11] is None else str(r[11]).strip()
                 danh_gia = "" if r[12] is None else str(r[12]).strip()
                 if de_xuat or danh_gia:
-                    saved["tskt"][key] = (de_xuat, danh_gia)
+                    saved["tskt"].append({
+                        "block_id": _norm_key_part(r[13]),
+                        "tham_so": _norm_key_part(r[5]),
+                        "gia_tri": _norm_key_part(r[7]),
+                        "don_vi": _norm_key_part(r[8]),
+                        "quote": _norm_key_part(r[9]),
+                        "val": (de_xuat, danh_gia),
+                        "used": False,
+                    })
                     saved["has_any"] = True
 
         if "Can_xem_lai" in wb.sheetnames:
-            seen = {}
             for r in wb["Can_xem_lai"].iter_rows(min_row=2, values_only=True):
                 if not r or len(r) < 8:
                     continue
-                key = _next_unique_key(
-                    seen,
-                    f"{_norm_key_part(r[0])}|{_norm_key_part(r[2])}|{_norm_key_part(r[4])}",
-                )
                 qd = "" if r[7] is None else str(r[7]).strip()
                 if qd:
-                    saved["can_xem_lai"][key] = qd
+                    saved["can_xem_lai"].append({
+                        "loai": _norm_key_part(r[0]),
+                        "block_id": _norm_key_part(r[2]),
+                        "quote": _norm_key_part(r[4]),
+                        "val": qd,
+                        "used": False,
+                    })
+                    saved["has_any"] = True
+
+        if "Du_lieu_cu_chua_khop" in wb.sheetnames:
+            for r in wb["Du_lieu_cu_chua_khop"].iter_rows(min_row=2, values_only=True):
+                if not r or len(r) < 4:
+                    continue
+                dl = "" if r[3] is None else str(r[3]).strip()
+                if dl:
+                    saved["orphans"].append({
+                        "sheet": _norm_key_part(r[0]),
+                        "khoa": _norm_key_part(r[1]),
+                        "noi_dung": _norm_key_part(r[2]),
+                        "du_lieu": dl,
+                    })
                     saved["has_any"] = True
     finally:
         wb.close()
@@ -212,11 +294,237 @@ def _dong_tskt(goi: GoiDaParse, kq: dict) -> list[dict]:
 _UU_TIEN = {"cao": "cao", "trung_binh": "trung bình", "thap": "thấp"}
 
 
-def _sheet_can_xem(wb: Workbook, kq: dict, co: list[dict], qd_cu: dict[str, str] | None = None) -> None:
+def _ghop_can_xem(rows: list[list], qd_entries: list[dict]) -> tuple[list[str], list[dict]]:
+    """Ghép quyết định cũ vào các dòng `Can_xem` mới:
+    - Tầng 1: khớp chính xác `ma` (cột J).
+    - Tầng 2: với dòng `yc:<block_id>|<hash>` khi AI trích lại lệch chữ trong `quote`, ghép theo cùng `block_id`
+      và độ tương đồng nội dung + nguyên văn cao nhất.
+    Trả về `(danh_sach_quyet_dinh_theo_dong, danh_sach_mo_coi)`.
+    """
+    assigned = [""] * len(rows)
+    used_old = [False] * len(qd_entries)
+
+    # Tầng 1: khớp chính xác mã dòng
+    for n_idx, r in enumerate(rows):
+        ma_new = r[0]
+        for o_idx, q in enumerate(qd_entries):
+            if not used_old[o_idx] and q["ma"] == ma_new:
+                assigned[n_idx] = q["o"]
+                used_old[o_idx] = True
+                break
+
+    # Tầng 2: khớp theo cùng block_id cho dòng yêu cầu (yc:<block_id>|...) khi quote bị lệch
+    candidates: list[tuple[float, int, int]] = []
+    for n_idx, r in enumerate(rows):
+        if assigned[n_idx]:
+            continue
+        bid_new = _extract_yc_block_id(r[0])
+        if not bid_new:
+            continue
+        for o_idx, q in enumerate(qd_entries):
+            if used_old[o_idx]:
+                continue
+            bid_old = _extract_yc_block_id(q["ma"])
+            if bid_old != bid_new:
+                continue
+            score = 0.5 * _text_sim(r[3], q.get("noi_dung_dong")) + 0.5 * _text_sim(r[4], q.get("quote_dong"))
+            candidates.append((score, -n_idx, -o_idx))
+
+    candidates.sort(reverse=True)
+    for _, neg_n, neg_o in candidates:
+        n_idx, o_idx = -neg_n, -neg_o
+        if assigned[n_idx] or used_old[o_idx]:
+            continue
+        assigned[n_idx] = qd_entries[o_idx]["o"]
+        used_old[o_idx] = True
+
+    orphans: list[dict] = []
+    for o_idx, q in enumerate(qd_entries):
+        if not used_old[o_idx]:
+            orphans.append({
+                "sheet": "Can_xem",
+                "khoa": q["ma"],
+                "noi_dung": f"{_norm_key_part(q.get('noi_dung_dong'))} | {_norm_key_part(q.get('quote_dong'))}".strip(" |"),
+                "du_lieu": q["o"],
+            })
+    return assigned, orphans
+
+
+def _ghop_checklist(new_rows: list[dict], old_recs: list[dict]) -> list[tuple[str, str, str]]:
+    """Ghép dữ liệu đã điền `(Phụ trách, Trạng thái, Hạn)` cho `Checklist_NopThau` qua 2 tầng (chính xác -> cùng Tầng + block_id)."""
+    default_val = ("", "[ ]", "")
+    assigned: list[tuple[str, str, str] | None] = [None] * len(new_rows)
+
+    for n_idx, r in enumerate(new_rows):
+        tang_lbl = _norm_key_part(TANG[r["tang"]])
+        bid = _norm_key_part(r["block_id"])
+        q_norm = _norm_key_part(r["quote"])
+        for rec in old_recs:
+            if not rec["used"] and rec["tang"] == tang_lbl and rec["block_id"] == bid and rec["quote"] == q_norm:
+                assigned[n_idx] = rec["val"]
+                rec["used"] = True
+                break
+
+    candidates: list[tuple[float, int, int]] = []
+    for n_idx, r in enumerate(new_rows):
+        if assigned[n_idx] is not None:
+            continue
+        tang_lbl = _norm_key_part(TANG[r["tang"]])
+        bid = _norm_key_part(r["block_id"])
+        hinh_thuc_lbl = HINH_THUC.get(r["hinh_thuc_nop"] or "", "")
+        for o_idx, rec in enumerate(old_recs):
+            if rec["used"] or rec["tang"] != tang_lbl or rec["block_id"] != bid:
+                continue
+            score = (
+                0.55 * _text_sim(r["noi_dung"], rec["noi_dung"])
+                + 0.20 * _text_sim(hinh_thuc_lbl, rec["hinh_thuc"])
+                + 0.25 * _text_sim(r["quote"], rec["quote"])
+            )
+            candidates.append((score, -n_idx, -o_idx))
+
+    candidates.sort(reverse=True)
+    for _, neg_n, neg_o in candidates:
+        n_idx, o_idx = -neg_n, -neg_o
+        if assigned[n_idx] is not None or old_recs[o_idx]["used"]:
+            continue
+        assigned[n_idx] = old_recs[o_idx]["val"]
+        old_recs[o_idx]["used"] = True
+
+    return [v if v is not None else default_val for v in assigned]
+
+
+def _ghop_tskt(new_rows: list[dict], old_recs: list[dict]) -> list[tuple[str, str]]:
+    """Ghép dữ liệu đã điền `(Đề xuất chào, Đánh giá)` cho `TSKT_SoSanh` qua 3 tầng:
+    1) Cùng `(block_id, tham_so, quote)`
+    2) Cùng `(block_id, tham_so)` (bỏ qua khác biệt quote)
+    3) Cùng `block_id` ghép theo độ tương đồng `(tham_so, gia_tri + don_vi, quote)` khi AI diễn đạt lại tên thông số.
+    """
+    default_val = ("", "")
+    assigned: list[tuple[str, str] | None] = [None] * len(new_rows)
+
+    # Tầng 1: khớp đủ block_id + tham_so + quote
+    for n_idx, r in enumerate(new_rows):
+        bid = _norm_key_part(r["block_id"])
+        ts_norm = _norm_key_part(r["tham_so"])
+        q_norm = _norm_key_part(r["nguyen_van"])
+        for rec in old_recs:
+            if not rec["used"] and rec["block_id"] == bid and rec["tham_so"] == ts_norm and rec["quote"] == q_norm:
+                assigned[n_idx] = rec["val"]
+                rec["used"] = True
+                break
+
+    # Tầng 2: khớp cùng block_id + tham_so (không phân biệt hoa thường, bỏ qua quote)
+    for n_idx, r in enumerate(new_rows):
+        if assigned[n_idx] is not None:
+            continue
+        bid = _norm_key_part(r["block_id"])
+        ts_low = _norm_key_part(r["tham_so"]).lower()
+        for rec in old_recs:
+            if not rec["used"] and rec["block_id"] == bid and rec["tham_so"].lower() == ts_low:
+                assigned[n_idx] = rec["val"]
+                rec["used"] = True
+                break
+
+    # Tầng 3: cùng block_id khi AI sửa nhẹ cả quote lẫn tên thông số
+    rem_new_by_bid: dict[str, list[int]] = {}
+    for n_idx, r in enumerate(new_rows):
+        if assigned[n_idx] is None:
+            rem_new_by_bid.setdefault(_norm_key_part(r["block_id"]), []).append(n_idx)
+    rem_old_by_bid: dict[str, list[int]] = {}
+    for o_idx, rec in enumerate(old_recs):
+        if not rec["used"]:
+            rem_old_by_bid.setdefault(rec["block_id"], []).append(o_idx)
+
+    for bid, n_indices in rem_new_by_bid.items():
+        o_indices = rem_old_by_bid.get(bid)
+        if not o_indices:
+            continue
+        single_pair = len(n_indices) == 1 and len(o_indices) == 1
+        candidates: list[tuple[float, int, int]] = []
+        for n_idx in n_indices:
+            r = new_rows[n_idx]
+            val_unit_new = f"{r['gia_tri']} {r['don_vi']}".strip()
+            for o_idx in o_indices:
+                rec = old_recs[o_idx]
+                val_unit_old = f"{rec['gia_tri']} {rec['don_vi']}".strip()
+                score = (
+                    0.50 * _text_sim(r["tham_so"], rec["tham_so"])
+                    + 0.30 * _text_sim(val_unit_new, val_unit_old)
+                    + 0.20 * _text_sim(r["nguyen_van"], rec["quote"])
+                )
+                if single_pair or score >= 0.35:
+                    candidates.append((score, -n_idx, -o_idx))
+        candidates.sort(reverse=True)
+        for _, neg_n, neg_o in candidates:
+            n_idx, o_idx = -neg_n, -neg_o
+            if assigned[n_idx] is not None or old_recs[o_idx]["used"]:
+                continue
+            assigned[n_idx] = old_recs[o_idx]["val"]
+            old_recs[o_idx]["used"] = True
+
+    return [v if v is not None else default_val for v in assigned]
+
+
+def _ghop_can_xem_lai(new_items: list[tuple[str, str, str]], old_recs: list[dict]) -> list[str]:
+    """Ghép cột quyết định cho `Can_xem_lai` qua 2 tầng: `(loai, block_id, quote)` -> `(loai, block_id)`."""
+    assigned: list[str | None] = [None] * len(new_items)
+
+    for n_idx, (loai, bid, q) in enumerate(new_items):
+        l_n, b_n, q_n = _norm_key_part(loai), _norm_key_part(bid), _norm_key_part(q)
+        for rec in old_recs:
+            if not rec["used"] and rec["loai"] == l_n and rec["block_id"] == b_n and rec["quote"] == q_n:
+                assigned[n_idx] = rec["val"]
+                rec["used"] = True
+                break
+
+    candidates: list[tuple[float, int, int]] = []
+    for n_idx, (loai, bid, q) in enumerate(new_items):
+        if assigned[n_idx] is not None:
+            continue
+        l_n, b_n = _norm_key_part(loai), _norm_key_part(bid)
+        for o_idx, rec in enumerate(old_recs):
+            if rec["used"] or rec["loai"] != l_n or rec["block_id"] != b_n:
+                continue
+            candidates.append((_text_sim(q, rec["quote"]), -n_idx, -o_idx))
+
+    candidates.sort(reverse=True)
+    for _, neg_n, neg_o in candidates:
+        n_idx, o_idx = -neg_n, -neg_o
+        if assigned[n_idx] is not None or old_recs[o_idx]["used"]:
+            continue
+        assigned[n_idx] = old_recs[o_idx]["val"]
+        old_recs[o_idx]["used"] = True
+
+    return [v or "" for v in assigned]
+
+
+def _ghi_sheet_mo_coi(wb: Workbook, orphans: list[dict]) -> None:
+    """Nếu còn bất kỳ dòng người dùng đã điền nào không ghép được (ví dụ re-parse mất block_id), lưu vào sheet riêng."""
+    deduped: list[dict] = []
+    seen_keys: set[tuple[str, str, str, str]] = set()
+    for item in orphans:
+        sig = (item["sheet"], item["khoa"], item["noi_dung"], item["du_lieu"])
+        if sig not in seen_keys:
+            seen_keys.add(sig)
+            deduped.append(item)
+    if not deduped:
+        return
+    ws = _sheet(
+        wb,
+        "Du_lieu_cu_chua_khop",
+        ["Sheet gốc", "Khóa / block_id", "Nội dung dòng cũ", "Dữ liệu người dùng đã điền"],
+        [20, 24, 58, 46],
+    )
+    for item in deduped:
+        _safe_append(ws, [item["sheet"], item["khoa"], item["noi_dung"], item["du_lieu"]])
+    _finish(ws)
+
+
+def _sheet_can_xem(wb: Workbook, kq: dict, co: list[dict], qd_entries: list[dict] | None = None) -> list[dict]:
     """Sheet đầu: chỉ những dòng cần người duyệt quyết định, kèm hướng dẫn ngắn ở đầu sheet.
 
-    Cột J là mã dòng ổn định (`duyet.ma_dong`); `qd_cu` {mã: ô quyết định} của bảng trước được chép lại."""
-    qd_cu = qd_cu or {}
+    Cột J là mã dòng ổn định (`duyet.ma_dong`); quyết định bảng trước được ghép theo mã + dự phòng cùng `block_id`."""
+    qd_entries = qd_entries or []
     ws = wb.active
     ws.title = "Can_xem"
     rows = []
@@ -263,8 +571,9 @@ def _sheet_can_xem(wb: Workbook, kq: dict, co: list[dict], qd_cu: dict[str, str]
         seen[r[0]] = seen.get(r[0], 0) + 1
         if seen[r[0]] > 1:
             r[0] = f"{r[0]}#{seen[r[0]]}"
-    for i, r in enumerate(rows, 1):
-        _safe_append(ws, [i, *r[1:-1], qd_cu.get(r[0], ""), r[0]])
+    qd_assigned, can_xem_orphans = _ghop_can_xem(rows, qd_entries)
+    for i, (r, qd_val) in enumerate(zip(rows, qd_assigned), 1):
+        _safe_append(ws, [i, *r[1:-1], qd_val, r[0]])
         for c in ws[ws.max_row]:
             c.alignment = _WRAP
             c.fill = PatternFill("solid", fgColor=_FILL[r[-1]])
@@ -276,34 +585,40 @@ def _sheet_can_xem(wb: Workbook, kq: dict, co: list[dict], qd_cu: dict[str, str]
         dv.add(f"I4:I{ws.max_row}")
     ws.freeze_panes = "A4"
     ws.auto_filter.ref = f"A3:J{max(ws.max_row, 3)}"
+    return can_xem_orphans
 
 
 def xuat_tskt_so_sanh(goi: GoiDaParse, kq: dict, co: list[dict], path: Path) -> Path:
-    qd_cu = {q["ma"]: q["o"] for q in doc_quyet_dinh(path)}  # giữ quyết định đã ghi ở bảng trước
+    qd_entries = doc_quyet_dinh(path)  # giữ quyết định đã ghi ở bảng trước
     du_lieu_cu = _doc_du_lieu_nguoi_dung(path)
-    if path.is_file() and (qd_cu or du_lieu_cu.get("has_any")):
-        backup_path = path.with_name(f"{path.stem}.prev{path.suffix}")
-        shutil.copy2(path, backup_path)
+    if path.is_file() and (qd_entries or du_lieu_cu.get("has_any")):
+        _sao_luu_truoc_ghi_de(path)
 
     wb = Workbook()
-    _sheet_can_xem(wb, kq, co, qd_cu)
+    orphans: list[dict] = list(du_lieu_cu.get("orphans", []))
+    orphans.extend(_sheet_can_xem(wb, kq, co, qd_entries))
     # 1. Checklist
     ws = _sheet(wb, "Checklist_NopThau",
                 ["Tầng", "Hạng mục hồ sơ / yêu cầu", "Hình thức nộp", "Nguồn (E-HSMT)", "Yêu cầu nguyên văn",
                  "Tài liệu cần có", "Phụ trách", "Trạng thái", "Hạn", "Mã YC", "Cần xem lại", "Nguồn dòng"],
                 [24, 44, 18, 30, 52, 30, 14, 12, 12, 10, 10, 14])
-    seen_cl: dict[str, int] = {}
-    for r in checklist.lap(goi, kq):
+    cl_rows = checklist.lap(goi, kq)
+    cl_matched = _ghop_checklist(cl_rows, du_lieu_cu["checklist"])
+    for r, (phu_trach, trang_thai, han) in zip(cl_rows, cl_matched):
         tang_lbl = TANG[r["tang"]]
         nguon_lbl = f"{r['nguon']} [{r['block_id']}]"
-        cl_key = _next_unique_key(
-            seen_cl,
-            f"{_norm_key_part(tang_lbl)}|{_norm_key_part(nguon_lbl)}|{_norm_key_part(r['quote'])}",
-        )
-        phu_trach, trang_thai, han = du_lieu_cu["checklist"].get(cl_key, ("", "[ ]", ""))
         _safe_append(ws, [tang_lbl, r["noi_dung"], HINH_THUC.get(r["hinh_thuc_nop"] or "", ""),
                           nguon_lbl, r["quote"], "; ".join(r["tai_lieu_yeu_cau"]),
                           phu_trach, trang_thai, han, r["id"], "Có" if r["needs_review"] else "", r["nguon_dong"]])
+    for rec in du_lieu_cu["checklist"]:
+        if not rec["used"]:
+            pt, tt, h = rec["val"]
+            orphans.append({
+                "sheet": "Checklist_NopThau",
+                "khoa": f"{rec['tang']} | {rec['block_id']}",
+                "noi_dung": f"{rec['noi_dung']} | {rec['quote']}".strip(" |"),
+                "du_lieu": f"Phụ trách={pt}; Trạng thái={tt}; Hạn={h}",
+            })
     _finish(ws)
     # 2. Audit
     ws = _sheet(wb, "Audit_LamRo_HSMT",
@@ -329,17 +644,21 @@ def xuat_tskt_so_sanh(goi: GoiDaParse, kq: dict, co: list[dict], path: Path) -> 
                  "Đánh giá (Đạt / Chấp nhận được / Không đạt) & Ghi chú", "block_id", "Kiểm quote",
                  "Giá trị chuẩn hóa (code)"],
                 [6, 15, 26, 16, 20, 30, 10, 22, 9, 46, 30, 34, 26, 10, 11, 20])
-    seen_tskt: dict[str, int] = {}
     dong_tskt_list = _dong_tskt(goi, kq)
-    for i, r in enumerate(dong_tskt_list, 1):
-        tskt_key = _next_unique_key(
-            seen_tskt,
-            f"{_norm_key_part(r['block_id'])}|{_norm_key_part(r['tham_so'])}|{_norm_key_part(r['nguyen_van'])}",
-        )
-        de_xuat, danh_gia = du_lieu_cu["tskt"].get(tskt_key, ("", ""))
+    tskt_matched = _ghop_tskt(dong_tskt_list, du_lieu_cu["tskt"])
+    for i, (r, (de_xuat, danh_gia)) in enumerate(zip(dong_tskt_list, tskt_matched), 1):
         _safe_append(ws, [i, r["ma_phan"], r["ten_phan"], r["nhom"], r["nhom_phu"], r["tham_so"], r["toan_tu"],
                           r["gia_tri"], r["don_vi"], r["nguyen_van"], r["nguon"], de_xuat, danh_gia,
                           r["block_id"], r["kiem"], r["chuan_hoa"]])
+    for rec in du_lieu_cu["tskt"]:
+        if not rec["used"]:
+            dx, dg = rec["val"]
+            orphans.append({
+                "sheet": "TSKT_SoSanh",
+                "khoa": f"{rec['block_id']} | {rec['tham_so']}",
+                "noi_dung": rec["quote"],
+                "du_lieu": f"Đề xuất={dx}; Đánh giá={dg}".strip("; "),
+            })
     if ws.max_row > 1:
         dv = DataValidation(type="list", formula1='"' + ",".join(DANH_GIA) + '"', allow_blank=True)
         ws.add_data_validation(dv)
@@ -355,22 +674,25 @@ def xuat_tskt_so_sanh(goi: GoiDaParse, kq: dict, co: list[dict], path: Path) -> 
     ws = _sheet(wb, "Can_xem_lai", ["Loại", "Ưu tiên", "block_id", "Nguồn", "Nội dung / quote", "Lý do", "Mã YC",
                                     "Quyết định của người duyệt"],
                 [16, 10, 10, 30, 60, 46, 10, 30])
-    seen_cxl: dict[str, int] = {}
+    cxl_rows_meta: list[list] = []
     for yc in kq["yeu_cau"]:
         if yc["needs_review"]:
-            cxl_key = _next_unique_key(
-                seen_cxl,
-                f"Yêu cầu cần duyệt|{_norm_key_part(yc['block_id'])}|{_norm_key_part(yc['quote'])}",
-            )
-            _safe_append(ws, ["Yêu cầu cần duyệt", "cao", yc["block_id"], yc.get("nguon", ""), yc["quote"],
-                              "; ".join(yc["ly_do_xem_lai"]), yc["id"], du_lieu_cu["can_xem_lai"].get(cxl_key, "")])
+            cxl_rows_meta.append(["Yêu cầu cần duyệt", "cao", yc["block_id"], yc.get("nguon", ""), yc["quote"],
+                                  "; ".join(yc["ly_do_xem_lai"]), yc["id"]])
     for h in kq["hang_doi_duyet"]:
-        cxl_key = _next_unique_key(
-            seen_cxl,
-            f"Khối chưa gắn yêu cầu|{_norm_key_part(h['block_id'])}|{_norm_key_part(h['van_ban'])}",
-        )
-        _safe_append(ws, ["Khối chưa gắn yêu cầu", h["uu_tien"], h["block_id"], h["nguon"], h["van_ban"],
-                          h["ly_do"], "", du_lieu_cu["can_xem_lai"].get(cxl_key, "")])
+        cxl_rows_meta.append(["Khối chưa gắn yêu cầu", h["uu_tien"], h["block_id"], h["nguon"], h["van_ban"],
+                              h["ly_do"], ""])
+    cxl_matched = _ghop_can_xem_lai([(m[0], m[2], m[4]) for m in cxl_rows_meta], du_lieu_cu["can_xem_lai"])
+    for meta, qd_val in zip(cxl_rows_meta, cxl_matched):
+        _safe_append(ws, [*meta, qd_val])
+    for rec in du_lieu_cu["can_xem_lai"]:
+        if not rec["used"]:
+            orphans.append({
+                "sheet": "Can_xem_lai",
+                "khoa": f"{rec['loai']} | {rec['block_id']}",
+                "noi_dung": rec["quote"],
+                "du_lieu": rec["val"],
+            })
     _finish(ws)
     # 5. Yeu_cau (đầy đủ)
     ws = _sheet(wb, "Yeu_cau", ["Mã YC", "block_id", "Chunk", "Nhóm", "Loại", "Tiêu chí", "Tầng", "Phần/lô",
@@ -381,6 +703,8 @@ def xuat_tskt_so_sanh(goi: GoiDaParse, kq: dict, co: list[dict], path: Path) -> 
                           yc.get("tang_checklist"), yc.get("phan_lo"), yc["noi_dung"], yc["quote"], yc["trang_thai_quote"],
                           yc["diem_khop"], yc.get("nguon"), yc.get("do_tin_cay"), "Có" if yc["needs_review"] else ""])
     _finish(ws)
+    # 6. Sheet bảo toàn dữ liệu cũ chưa khớp (nếu có)
+    _ghi_sheet_mo_coi(wb, orphans)
     path.parent.mkdir(parents=True, exist_ok=True)
     for w in wb.worksheets[1:]:
         if w.max_row > 1:
@@ -443,27 +767,87 @@ def tim_mau_dap_ung(goi: GoiDaParse) -> dict | None:
     return None
 
 
-def _doc_mau_cu(path: Path) -> dict[str, tuple[str, str]]:
-    """Đọc lại cột nhà thầu đã điền (cột C, D) trong file mẫu đáp ứng trước đó."""
-    saved: dict[str, tuple[str, str]] = {}
+def _doc_mau_cu(path: Path) -> dict:
+    """Đọc lại cột nhà thầu đã điền (cột C, D) kèm `block_id` trong comment ô B của file mẫu đáp ứng trước đó."""
+    saved: dict = {"rows": [], "orphans": [], "has_any": False}
     if not path.is_file():
         return saved
+    nhom_labels = set(NHAN_21C.values())
     try:
-        wb = load_workbook(path, read_only=True, data_only=True)
-        ws = wb.active
-        seen: dict[str, int] = {}
-        for r in ws.iter_rows(min_row=1, values_only=True):
-            if not r or len(r) < 4 or not isinstance(r[0], int):
-                continue
-            key = _next_unique_key(seen, _norm_key_part(r[1]))
-            c3 = "" if r[2] is None else str(r[2]).strip()
-            c4 = "" if r[3] is None else str(r[3]).strip()
-            if c3 or c4:
-                saved[key] = (c3, c4)
-        wb.close()
+        wb = load_workbook(path, read_only=False, data_only=True)
     except Exception:
-        pass
+        return saved
+    try:
+        ws = wb.worksheets[0]
+        cur_nhom = ""
+        for row_cells in ws.iter_rows(min_row=1):
+            if not row_cells or len(row_cells) < 2:
+                continue
+            v0 = row_cells[0].value
+            v1 = _norm_key_part(row_cells[1].value)
+            if (v0 is None or str(v0).strip() == "") and v1 in nhom_labels:
+                cur_nhom = v1
+                continue
+            if len(row_cells) < 4 or not isinstance(v0, int):
+                continue
+            c3 = "" if row_cells[2].value is None else str(row_cells[2].value).strip()
+            c4 = "" if row_cells[3].value is None else str(row_cells[3].value).strip()
+            if not (c3 or c4):
+                continue
+            bid = ""
+            cmt = row_cells[1].comment
+            if cmt and cmt.text and "|" in cmt.text:
+                parts = [x.strip() for x in cmt.text.split("|")]
+                if len(parts) >= 2:
+                    bid = parts[1]
+            saved["rows"].append({
+                "nhom": cur_nhom,
+                "block_id": bid,
+                "van_ban": v1,
+                "val": (c3, c4),
+                "used": False,
+            })
+            saved["has_any"] = True
+
+        if "Du_lieu_cu_chua_khop" in wb.sheetnames:
+            for r in wb["Du_lieu_cu_chua_khop"].iter_rows(min_row=2, values_only=True):
+                if not r or len(r) < 4:
+                    continue
+                dl = "" if r[3] is None else str(r[3]).strip()
+                if dl:
+                    saved["orphans"].append({
+                        "sheet": _norm_key_part(r[0]),
+                        "khoa": _norm_key_part(r[1]),
+                        "noi_dung": _norm_key_part(r[2]),
+                        "du_lieu": dl,
+                    })
+                    saved["has_any"] = True
+    finally:
+        wb.close()
     return saved
+
+
+def _lay_gia_tri_mau_cu(mau_cu: dict, nhom_lbl: str, bid: str, vb: str) -> tuple[str, str]:
+    """Ghép dòng mẫu đáp ứng qua 3 tầng: (nhóm, block_id) -> block_id -> văn bản nguyên văn."""
+    vb_norm = _norm_key_part(vb)
+    if bid:
+        for rec in mau_cu["rows"]:
+            if not rec["used"] and rec["block_id"] == bid and rec["nhom"] == nhom_lbl:
+                rec["used"] = True
+                return rec["val"]
+        for rec in mau_cu["rows"]:
+            if not rec["used"] and rec["block_id"] == bid:
+                rec["used"] = True
+                return rec["val"]
+    for rec in mau_cu["rows"]:
+        if not rec["used"] and rec["van_ban"] == vb_norm and (not rec["nhom"] or rec["nhom"] == nhom_lbl):
+            rec["used"] = True
+            return rec["val"]
+    for rec in mau_cu["rows"]:
+        if not rec["used"] and rec["van_ban"] == vb_norm:
+            rec["used"] = True
+            return rec["val"]
+    return ("", "")
 
 
 def xuat_mau_hsmt(goi: GoiDaParse, kq: dict, mau: dict, out_dir: Path) -> list[Path]:
@@ -482,6 +866,8 @@ def xuat_mau_hsmt(goi: GoiDaParse, kq: dict, mau: dict, out_dir: Path) -> list[P
             continue
         p = out_dir / f"{slug}_{ma or 'goi'}.xlsx"
         mau_cu = _doc_mau_cu(p)
+        if p.is_file() and mau_cu.get("has_any"):
+            _sao_luu_truoc_ghi_de(p)
         wb = Workbook()
         ws = wb.active
         ws.title = slug[:31]
@@ -503,7 +889,6 @@ def xuat_mau_hsmt(goi: GoiDaParse, kq: dict, mau: dict, out_dir: Path) -> list[P
         _safe_append(ws, mau["cot"])
         hdr_rows.append(ws.max_row)
         stt = 0
-        seen_mau: dict[str, int] = {}
         for nhom in NHOM_KY_THUAT:
             # Mỗi dòng HSMT (block_id) một dòng mẫu, ghi nguyên văn cả dòng; các yêu cầu nguyên tử tách từ cùng
             # một dòng gộp lại trong ghi chú.
@@ -513,14 +898,14 @@ def xuat_mau_hsmt(goi: GoiDaParse, kq: dict, mau: dict, out_dir: Path) -> list[P
                     theo_khoi.setdefault(y["block_id"], []).append(y)
             if not theo_khoi:
                 continue
-            _safe_append(ws, ["", NHAN_21C[nhom]])
+            nhom_lbl = NHAN_21C[nhom]
+            _safe_append(ws, ["", nhom_lbl])
             ws.cell(row=ws.max_row, column=2).font = Font(bold=True)
             for bid, ys in theo_khoi.items():
                 stt += 1
                 k = goi.khoi.get(bid)
                 vb = k.van_ban if k else ys[0]["quote"]
-                m_key = _next_unique_key(seen_mau, _norm_key_part(vb))
-                old_c3, old_c4 = mau_cu.get(m_key, ("", ""))
+                old_c3, old_c4 = _lay_gia_tri_mau_cu(mau_cu, nhom_lbl, bid, vb)
                 _safe_append(ws, [stt, vb, old_c3, old_c4])
                 c = ws.cell(row=ws.max_row, column=2)
                 review = any(y["needs_review"] for y in ys)
@@ -542,6 +927,17 @@ def xuat_mau_hsmt(goi: GoiDaParse, kq: dict, mau: dict, out_dir: Path) -> list[P
         for row in ws.iter_rows(min_row=hdr_rows[0]):
             for c in row:
                 c.alignment = _WRAP
+        mau_orphans = list(mau_cu.get("orphans", []))
+        for rec in mau_cu["rows"]:
+            if not rec["used"]:
+                c3, c4 = rec["val"]
+                mau_orphans.append({
+                    "sheet": slug[:31],
+                    "khoa": f"{rec['nhom']} | {rec['block_id']}".strip(" |"),
+                    "noi_dung": rec["van_ban"],
+                    "du_lieu": f"Đề xuất={c3}; Ghi chú={c4}".strip("; "),
+                })
+        _ghi_sheet_mo_coi(wb, mau_orphans)
         out_dir.mkdir(parents=True, exist_ok=True)
         wb.save(p)
         paths.append(p)

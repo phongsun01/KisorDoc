@@ -15,25 +15,79 @@ CHAN, CAN_XEM, THAM_KHAO = "chan", "can_xem", "tham_khao"
 MUC_MO_TA = {CHAN: "Chặn", CAN_XEM: "Cần xem", THAM_KHAO: "Tham khảo"}
 
 # (văn bản, Điều, khoản, điểm) — điểm chỉ để ghi nhãn; nguyên văn lấy theo khoản cho đủ ngữ cảnh.
-# Căn cứ trong mẫu E-HSMT: ("Mẫu 4A", "E-CDNT", mục, tiểu mục) — tra qua `bid_core.law.mau`.
+# Căn cứ trong mẫu E-HSMT: ("Mẫu 4A", "E-CDNT" | "E-BDL", mục, tiểu mục) — tra qua `bid_core.law.mau`.
+# Đã rà soát tay đối chiếu văn bản hợp nhất Luật Đấu thầu (22/2023 + 57/2024 + 90/2025), NĐ 214/2025, TT 79/2025, TT 134/2026.
 CAN_CU = {
-    "nhan_hieu": [("NĐ 214/2025", "26", "9", "c"), ("NĐ 214/2025", "26", "9", "a"),
-                  ("Luật Đấu thầu", "16", "6", "i")],
-    "xuat_xu": [("NĐ 214/2025", "26", "9", "a"), ("NĐ 214/2025", "26", "9", "b"), ("Luật Đấu thầu", "44", "2", None),
-                ("Mẫu 4A", "E-CDNT", "15", "6")],
-    "giay_phep_ban_hang": [("NĐ 214/2025", "26", "12", None)],
-    "han_che_canh_tranh": [("NĐ 214/2025", "26", "2", None), ("TT 79/2025", "26", "5", None)],
-    "ngoai_webform": [("TT 79/2025", "26", "3", None)],
+    "nhan_hieu": [
+        ("Luật Đấu thầu", "16", "6", "i"),
+        ("NĐ 214/2025", "26", "9", "a"),
+        ("NĐ 214/2025", "26", "9", "c"),
+    ],
+    "tuong_duong": [
+        ("NĐ 214/2025", "26", "9", "c"),
+        ("Mẫu 4A", "E-CDNT", "15", "11"),
+    ],
+    "xuat_xu": [
+        ("Luật Đấu thầu", "44", "2", None),
+        ("NĐ 214/2025", "26", "9", "a"),
+        ("NĐ 214/2025", "26", "9", "b"),
+        ("Mẫu 4A", "E-CDNT", "15", "6"),
+    ],
+    "giay_phep_ban_hang": [
+        ("NĐ 214/2025", "26", "12", None),
+        ("Mẫu 4A", "E-CDNT", "16", "2"),
+        ("Mẫu 4A", "E-BDL", "16", "2"),
+    ],
+    "han_che_canh_tranh": [
+        ("Luật Đấu thầu", "44", "3", None),
+        ("NĐ 214/2025", "26", "2", None),
+        ("NĐ 214/2025", "29", "1", None),
+        ("TT 79/2025", "26", "5", None),
+    ],
+    "ngoai_webform": [
+        ("TT 79/2025", "26", "3", None),
+        ("TT 79/2025", "27", "1", "a"),
+        ("TT 79/2025", "27", "1", "b"),
+    ],
     "mau_04a_tt134": [("TT 134/2026", "6", "3", "a")],
     "bao_dam_du_thau": [("Mẫu 4A", "E-CDNT", "18", "8")],
-    "phu_tung": [("Mẫu 4A", "E-CDNT", "15", "10")],
-    "hop_dong_tron_goi": [("Luật Đấu thầu", "64", "1", None)],
+    "phu_tung": [
+        ("Mẫu 4A", "E-CDNT", "15", "10"),
+        ("Mẫu 4A", "E-BDL", "15", "10"),
+    ],
+    "hop_dong_tron_goi": [
+        ("Luật Đấu thầu", "64", "1", "c"),
+        ("Luật Đấu thầu", "64", "1", "b"),
+    ],
+    "hop_dong_tron_goi_gia": [("Luật Đấu thầu", "64", "1", "c")],
+    "hop_dong_tron_goi_chi_phi": [("Luật Đấu thầu", "64", "1", "b")],
+    "tuy_chon_mua_them": [
+        ("Luật Đấu thầu", "39", "8", "b"),
+        ("Mẫu 4A", "E-BDL", "34", "2"),
+    ],
+    "phuong_phap_danh_gia": [
+        ("NĐ 214/2025", "26", "7", None),
+        ("Luật Đấu thầu", "58", "3", "a"),
+    ],
+    "tieu_chuan_ky_thuat": [("NĐ 214/2025", "26", "4", "b")],
+    "thong_tin_khong_ro": [("TT 79/2025", "26", "2", None)],
 }
 CAN_CU_THEO_LOAI_CO = {
-    "nhan_hieu_cu_the": "nhan_hieu", "tuong_duong_thieu_noi_ham": "nhan_hieu", "xuat_xu_cu_the": "xuat_xu",
-    "giay_phep_ban_hang": "giay_phep_ban_hang", "ho_so_ngoai_webform": "ngoai_webform",
-    "mau_04_thieu_tt134": "mau_04a_tt134", "bao_dam_du_thau_mau_thuan": "bao_dam_du_thau",
-    "phu_tung_bao_gia_an": "phu_tung", "chi_phi_an_tron_goi": "hop_dong_tron_goi",
+    "nhan_hieu_cu_the": "nhan_hieu",
+    "tuong_duong_thieu_noi_ham": "tuong_duong",
+    "xuat_xu_cu_the": "xuat_xu",
+    "giay_phep_ban_hang": "giay_phep_ban_hang",
+    "ho_so_ngoai_webform": "ngoai_webform",
+    "mau_04_thieu_tt134": "mau_04a_tt134",
+    "bao_dam_du_thau_mau_thuan": "bao_dam_du_thau",
+    "phu_tung_bao_gia_an": "phu_tung",
+    "chi_phi_an_tron_goi": "hop_dong_tron_goi",
+    "mua_them_thieu_so_luong": "tuy_chon_mua_them",
+    "phuong_phap_bi_loai": "phuong_phap_danh_gia",
+    "vuot_30_chap_nhan_duoc": "tieu_chuan_ky_thuat",
+    "lech_cau_truc_tieu_chuan": "tieu_chuan_ky_thuat",
+    "tien_do_dich_vu_dinh_tinh": "thong_tin_khong_ro",
+    "khac": "han_che_canh_tranh",
 }
 
 # Nhãn hiệu hay gặp trong HSMT thiết bị y tế và CNTT kèm theo. Danh sách mồi: LLM bổ sung cờ ngoài danh sách.
@@ -91,6 +145,11 @@ def _tra_mot(vb: str, dieu: str, khoan: str, diem: str | None) -> dict:
 
         art = get_muc(vb.split()[-1], khoan, diem)
         return {**art, "nguyen_van_sua_doi": []}
+    if dieu == "E-BDL":
+        from bid_core.law.mau import get_ebdl
+
+        art = get_ebdl(vb.split()[-1], khoan, diem)
+        return {**art, "nguyen_van_sua_doi": []}
     from bid_core.law.tra_cuu import get_article
 
     return get_article(vb, dieu, khoan, diem)
@@ -100,8 +159,12 @@ def tra_can_cu(nhom: str) -> list[dict]:
     """Tra nguyên văn + trạng thái từng căn cứ. Không bao giờ ném lỗi: lỗi ghi vào `da_doi_chieu=False`."""
     out = []
     for vb, dieu, khoan, diem in CAN_CU.get(nhom, []):
-        ref = (f"Mục {khoan}{'.' + diem if diem else ''} E-CDNT {vb}" if dieu == "E-CDNT"
-               else f"{'điểm ' + diem + ' ' if diem else ''}khoản {khoan} Điều {dieu} {vb}")
+        if dieu == "E-CDNT":
+            ref = f"Mục {khoan}{'.' + diem if diem else ''} E-CDNT {vb}"
+        elif dieu == "E-BDL":
+            ref = f"Mục E-CDNT {khoan}{'.' + diem if diem else ''} E-BDL {vb}"
+        else:
+            ref = f"{'điểm ' + diem + ' ' if diem else ''}khoản {khoan} Điều {dieu} {vb}"
         try:
             art = _tra_mot(vb, dieu, khoan, diem)
             nv = art.get("nguyen_van") or ""
@@ -138,7 +201,7 @@ def _co_tat_dinh(goi: GoiDaParse) -> list[dict]:
             if _TUONG_DUONG.search(t):
                 out.append(_co("nhan_hieu_cu_the", THAM_KHAO, goi, bid, t,
                                f"Nêu nhãn hiệu ({ten}) có kèm \"hoặc tương đương\". Kiểm HSMT đã quy định nội hàm "
-                               "tương đương chưa.", "", "nhan_hieu"))
+                               "tương đương chưa.", "", "tuong_duong"))
             else:
                 out.append(_co("nhan_hieu_cu_the", CAN_XEM, goi, bid, t,
                                f"Nêu nhãn hiệu/tên thương mại ({ten}) mà không có \"hoặc tương đương\" ngay tại dòng.",
@@ -274,11 +337,11 @@ def _co_kiem_toan(goi: GoiDaParse) -> list[dict]:
             out.append(_co("chi_phi_an_tron_goi", CAN_XEM, goi, bid, t,
                            "Điều khoản thương lượng điều chỉnh lại giá: hợp đồng trọn gói có giá cố định trong suốt "
                            "thời gian thực hiện.",
-                           "Đề nghị làm rõ loại hợp đồng và căn cứ điều chỉnh giá.", "hop_dong_tron_goi"))
+                           "Đề nghị làm rõ loại hợp đồng và căn cứ điều chỉnh giá.", "hop_dong_tron_goi_gia"))
         elif _KIEM_DINH.search(t) and _NGHIA_VU.search(t) and not _PHU_DINH.search(t):
             out.append(_co("chi_phi_an_tron_goi", THAM_KHAO, goi, bid, t,
                            "Nghĩa vụ kiểm định / an toàn bức xạ do nhà thầu chịu: tính đủ chi phí vào giá chào.",
-                           "", "hop_dong_tron_goi"))
+                           "", "hop_dong_tron_goi_chi_phi"))
 
     # 5. Quy cách trình bày hồ sơ kỹ thuật (tách thư mục, highlight catalogue)
     for bid in goi.chunks.get("03_pham_vi_va_tieu_chuan", []) + goi.chunks.get("04_chuong_v_yeu_cau_chung", []):
@@ -294,7 +357,7 @@ def _co_kiem_toan(goi: GoiDaParse) -> list[dict]:
             out.append(_co("tien_do_dich_vu_dinh_tinh", THAM_KHAO, goi, k.block_id, k.van_ban,
                            "Ngày hoàn thành dịch vụ ở Mẫu 01D ghi định tính, chưa có số ngày cụ thể.",
                            "Đề nghị làm rõ lắp đặt, chạy thử, đào tạo nằm trong tổng thời gian thực hiện gói thầu "
-                           "hay tính thêm sau ngày giao hàng.", None))
+                           "hay tính thêm sau ngày giao hàng.", "thong_tin_khong_ro"))
             break
     return out
 

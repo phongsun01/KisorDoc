@@ -1,5 +1,18 @@
 # Changelog
 
+## [5.11.2] - 2026-12-18
+
+### Fixed
+- **Bóc tách & Rà soát E-HSMT (`bid_core/`, `kisorlib/hsmt_service.py` — `A1`, `A2`, `E8`):**
+  - **Khớp dòng đa tầng chống lệch `quote` & sao lưu đa đời (`A1`):** Tách khóa ghép dữ liệu người dùng khỏi nguyên văn `quote` (khớp theo `block_id` + độ tương đồng nội dung/thông số ở cả `Can_xem`, `Checklist_NopThau`, `TSKT_SoSanh`, `Can_xem_lai` và `xuat_mau_hsmt` qua comment ô); lưu các dòng thực sự mồ côi vào sheet `Du_lieu_cu_chua_khop`; sao lưu xoay vòng nhiều đời trong `_backups/` cho cả `TSKT_SO_SANH.xlsx` và `Mau21C_*.xlsx`.
+  - **Kiểm tra băm nội dung lô trực tiếp khi Tổng hợp (`A2`):** Bổ sung `kiem_manifest_khop_goi()` và luôn đối chiếu `lo_sha256` với `live_sha` tính trực tiếp từ `_parsed/` hiện tại trong `gop_ket_qua()` và `extract_hsmt_batch()`, chặn dứt điểm cache cũ thiếu hash hoặc re-parse chưa chạy lại Chia lô.
+  - **Rà soát pháp lý bảng căn cứ điều khoản (`E8`):** Bổ sung `get_ebdl()` trong `bid_core/law/mau.py` tra Chương II (E-BDL) Mẫu 4A TT 79/2025; cập nhật đầy đủ `CAN_CU` và `CAN_CU_THEO_LOAI_CO` (tách `tuong_duong`, bổ sung `E-BDL 16.2`, `khoản 3 Điều 44 Luật Đấu thầu`, `khoản 1 Điều 29 NĐ 214/2025`, `Điều 27 TT 79/2025`, `điểm b/c khoản 1 Điều 64 Luật Đấu thầu`, và ánh xạ đủ toàn bộ 15 `loai_co` trong schema).
+- **OCR PDF hỗn hợp, Cảnh báo đồ họa Excel & Rà soát `Repeat` (`kisorlib/`, `api.py`, `desktop/` — `B1`, `B5`, `E2`):**
+  - **OCR bổ sung trang scan trong PDF hỗn hợp (`B1`):** Chỉ dùng nhánh nhanh `pypdf_text` khi mọi trang đều đủ chữ; tự động trích ảnh/render `pypdfium2` và chạy WinRT OCR riêng cho các trang scan phụ lục bị thiếu chữ rồi ghép đúng thứ tự trang.
+  - **Phát hiện biểu đồ OOXML & hiển thị cảnh báo đẩy Excel (`B5`):** Quét trực tiếp cấu trúc ZIP `.xlsx` (`xl/charts/`, `xl/chartsheets/`, `xl/drawings/`, `xl/media/`, `xl/pivotTables/`, `xl/slicers/`, `vbaProject.bin`) và hiển thị `warnings` qua Toast + banner ở cả 3 luồng đẩy Excel trên Desktop.
+  - **Rà soát thành viên `Repeat` từ Desktop đến Backend (`E2`):** Truyền `repeat_members` từ Desktop sang `POST /ai/audit-package`, khớp nhãn theo định dạng `Show` sau dấu `|` và rà soát đầy đủ tất cả thành viên được chọn (hoặc toàn bộ thành viên khi chưa chọn riêng).
+- **Kiểm thử (`tests/test_hsmt_service.py`, `tests/test_ai_extract.py`):** Bổ sung 4 nhóm test hồi quy mới cho `A1`, `A2`, `B1`, `B5`, `E2`, `E8` (tổng **342 pytest pass**, `tsc --noEmit` 0 lỗi, `cargo check` 0 lỗi).
+
 ## [5.11.1] - 2026-12-17
 
 ### Fixed

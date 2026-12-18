@@ -280,14 +280,37 @@ ConvertTo-Json -InputObject $outObj -Compress -Depth 4
         temp_dir_obj.cleanup()
 
 
+def _page_has_image_xobject(page: Any) -> bool:
+    """Kiểm tra trang PDF có đối tượng XObject kiểu `/Image` nhúng bên trong không (kể cả định dạng pypdf không tự giải mã)."""
+    try:
+        res = page.get("/Resources")
+        if hasattr(res, "get_object"):
+            res = res.get_object()
+        if not isinstance(res, dict):
+            return False
+        xobjs = res.get("/XObject")
+        if hasattr(xobjs, "get_object"):
+            xobjs = xobjs.get_object()
+        if not isinstance(xobjs, dict):
+            return False
+        for obj_ref in xobjs.values():
+            obj = obj_ref.get_object() if hasattr(obj_ref, "get_object") else obj_ref
+            if isinstance(obj, dict) and str(obj.get("/Subtype") or "") == "/Image":
+                return True
+    except Exception:
+        return False
+    return False
+
+
 def extract_text_offline(
     file_path: Path | str,
     max_pdf_pages: int = 20,
 ) -> Dict[str, Any]:
     """
     Trích xuất văn bản offline từ PDF hoặc Ảnh:
-    - Với PDF điện tử có sẵn lớp text: dùng pypdf (nhanh, giữ 100% dấu tiếng Việt kể cả khi máy chưa cài OCR vi-VN).
-    - Với PDF scan (không có lớp text, có ảnh nhúng trong trang): trích ảnh từng trang qua pypdf + Pillow rồi chạy WinRT OCR.
+    - Với PDF thuần điện tử (mọi trang đều đủ lớp text): dùng pypdf trực tiếp (nhanh, giữ 100% dấu tiếng Việt).
+    - Với PDF hỗn hợp (trang điện tử + trang scan phụ lục) hoặc PDF scan thuần: giữ nguyên các trang điện tử đã đủ chữ,
+      đồng thời trích ảnh / render các trang thiếu chữ để chạy WinRT OCR bổ sung và ghép lại đúng thứ tự trang.
     - Với file Ảnh (.png/.jpg/.webp...): chạy WinRT OCR.
     """
     p = Path(file_path).resolve()
@@ -322,25 +345,22 @@ def extract_text_offline(
 
     per_page_texts: List[str] = []
     total_chars = 0
-    substantial_pages = 0
+    digital_page_count = 0
     for page in reader.pages:
         txt = (page.extract_text() or "").strip()
         per_page_texts.append(txt)
         total_chars += len(txt)
-        if len(txt) >= MIN_SUBSTANTIAL_PAGE_CHARS:
-            substantial_pages += 1
+        if len(txt) >= MIN_DIGITAL_CHARS_PER_PAGE:
+            digital_page_count += 1
 
     digital_pages = [
         f"--- Trang {idx + 1} ---\n{txt}" for idx, txt in enumerate(per_page_texts) if txt
     ]
 
-    # Ngưỡng chặt cho PDF điện tử: trung bình >= 100 ký tự/trang VÀ >= 50% số trang có văn bản đáng kể (>= 80 ký tự)
-    # để PDF scan có chân trang số hóa (~30 ký tự/trang) không bị nhận nhầm là PDF điện tử.
-    is_rich_digital = total_pages > 0 and (
-        total_chars >= total_pages * MIN_DIGITAL_CHARS_PER_PAGE
-        and substantial_pages * 2 >= total_pages
-    )
-    if is_rich_digital:
+    # Chỉ bỏ qua bước quét ảnh trang thiếu chữ khi TẤT CẢ các trang đều có lớp chữ điện tử đầy đủ (>= 100 ký tự/trang).
+    # Nếu PDF hỗn hợp (VD: 6 trang công văn/QĐ điện tử + 4 trang scan phụ lục/bảng giá), vẫn phải kiểm tra các trang thiếu chữ!
+    all_pages_digital = total_pages > 0 and digital_page_count == total_pages
+    if all_pages_digital:
         return {
             "method": "pypdf_text",
             "page_count": total_pages,
@@ -349,51 +369,77 @@ def extract_text_offline(
             "warnings": [],
         }
 
-    # PDF ít chữ hoặc nghi là PDF scan có kèm chân trang điện tử: trích 3 ảnh diện tích lớn nhất trên mỗi trang thiếu chữ
+    # Kiểm tra các trang thiếu chữ (< 100 ký tự): trích tối đa 3 ảnh diện tích lớn nhất (hoặc render pypdfium2 nếu ảnh nén đặc biệt)
     from PIL import Image
 
     with tempfile.TemporaryDirectory(prefix="kisordoc_pdfimg_") as tmp_dir:
         tmp_p = Path(tmp_dir)
         extracted_imgs: List[Path] = []
         img_page_owners: List[int] = []
-        for p_idx, page in enumerate(reader.pages):
-            if len(per_page_texts[p_idx]) >= MIN_DIGITAL_CHARS_PER_PAGE:
-                continue  # Trang này đã có lớp chữ điện tử đầy đủ
-            try:
-                page_imgs = list(page.images)
-            except Exception:
-                page_imgs = []
-            # Giải mã và sắp xếp theo diện tích giảm dần để lấy đúng 3 ảnh nội dung lớn nhất (không lấy nhầm logo/con dấu đứng đầu)
-            candidates: List[tuple[int, int, Image.Image]] = []
-            for raw_idx, img_file in enumerate(page_imgs):
+        pdfium_doc = None
+        try:
+            for p_idx, page in enumerate(reader.pages):
+                if len(per_page_texts[p_idx]) >= MIN_DIGITAL_CHARS_PER_PAGE:
+                    continue  # Trang này đã có lớp chữ điện tử đầy đủ
                 try:
-                    im = Image.open(io.BytesIO(img_file.data))
-                    im.load()
-                    if im.width < 120 or im.height < 60:
-                        im.close()
-                        continue  # bỏ qua logo/icon quá nhỏ
-                    candidates.append((im.width * im.height, raw_idx, im))
+                    page_imgs = list(page.images)
                 except Exception:
-                    continue
-            candidates.sort(key=lambda item: (-item[0], item[1]))
-            for keep_idx, (_, _, im) in enumerate(candidates[:3]):
+                    page_imgs = []
+                # Giải mã và sắp xếp theo diện tích giảm dần để lấy đúng 3 ảnh nội dung lớn nhất (không lấy nhầm logo/con dấu đứng đầu)
+                candidates: List[tuple[int, int, Image.Image]] = []
+                for raw_idx, img_file in enumerate(page_imgs):
+                    try:
+                        im = Image.open(io.BytesIO(img_file.data))
+                        im.load()
+                        if im.width < 120 or im.height < 60:
+                            im.close()
+                            continue  # bỏ qua logo/icon quá nhỏ
+                        candidates.append((im.width * im.height, raw_idx, im))
+                    except Exception:
+                        continue
+                candidates.sort(key=lambda item: (-item[0], item[1]))
+                page_saved = 0
+                for keep_idx, (_, _, im) in enumerate(candidates[:3]):
+                    try:
+                        out_img = tmp_p / f"p{p_idx + 1}_i{keep_idx + 1}.png"
+                        im.convert("RGB").save(out_img, format="PNG")
+                        extracted_imgs.append(out_img)
+                        img_page_owners.append(p_idx)
+                        page_saved += 1
+                    except Exception:
+                        pass
+                    finally:
+                        im.close()
+                for _, _, leftover_im in candidates[3:]:
+                    leftover_im.close()
+
+                # Dự phòng khi trang scan dùng bộ lọc ảnh đặc biệt (CCITT/JBIG2) khiến pypdf không bóc được qua page.images
+                if page_saved == 0 and _page_has_image_xobject(page):
+                    try:
+                        import pypdfium2 as pdfium
+
+                        if pdfium_doc is None:
+                            pdfium_doc = pdfium.PdfDocument(str(p))
+                        pil_render = pdfium_doc[p_idx].render(scale=2.0).to_pil()
+                        if pil_render.width >= 120 and pil_render.height >= 60:
+                            out_img = tmp_p / f"p{p_idx + 1}_render.png"
+                            pil_render.convert("RGB").save(out_img, format="PNG")
+                            extracted_imgs.append(out_img)
+                            img_page_owners.append(p_idx)
+                    except Exception:
+                        pass
+        finally:
+            if pdfium_doc is not None:
                 try:
-                    out_img = tmp_p / f"p{p_idx + 1}_i{keep_idx + 1}.png"
-                    im.convert("RGB").save(out_img, format="PNG")
-                    extracted_imgs.append(out_img)
-                    img_page_owners.append(p_idx)
+                    pdfium_doc.close()
                 except Exception:
                     pass
-                finally:
-                    im.close()
-            for _, _, leftover_im in candidates[3:]:
-                leftover_im.close()
 
         if not extracted_imgs:
-            # Nếu file có chữ điện tử ngắn (VD: QĐ/thông báo 1 trang ít chữ, không chứa ảnh scan) -> vẫn trả pypdf_text hợp lệ
+            # Các trang ít chữ không hề chứa ảnh scan (VD: QĐ 1 trang ngắn, hoặc trang cuối công văn chỉ có chữ ký "Nơi nhận")
             if total_chars >= 25:
                 sparse_warns: List[str] = []
-                if total_pages > 1 and total_chars < total_pages * MIN_DIGITAL_CHARS_PER_PAGE:
+                if total_pages > 1 and total_chars < total_pages * MIN_DIGITAL_CHARS_PER_PAGE and digital_page_count == 0:
                     sparse_warns.append(
                         f"Lớp văn bản điện tử của PDF khá ít ({total_chars} ký tự / {total_pages} trang) và không có ảnh scan nhúng để OCR bổ sung."
                     )
@@ -416,7 +462,24 @@ def extract_text_offline(
                 ],
             }
 
-        ocr_res = run_winrt_ocr_on_images(extracted_imgs)
+        scan_page_set = sorted({idx + 1 for idx in img_page_owners})
+        try:
+            ocr_res = run_winrt_ocr_on_images(extracted_imgs)
+        except Exception as exc:
+            if digital_page_count > 0:
+                return {
+                    "method": "pypdf_text_partial",
+                    "page_count": total_pages,
+                    "text": "\n\n".join(digital_pages).strip(),
+                    "has_vietnamese_ocr": True,
+                    "warnings": [
+                        f"PDF hỗn hợp có {len(scan_page_set)} trang scan (trang {', '.join(map(str, scan_page_set))}) "
+                        f"nhưng không chạy được WinRT OCR ({exc}). Nội dung các trang scan này chưa được trích xuất; "
+                        "hãy bật WinRT OCR hoặc dùng chế độ 'AI Vision trực tiếp (Google Gemini)'."
+                    ],
+                }
+            raise
+
         ocr_by_page: Dict[int, List[str]] = {}
         for owner_idx, ocr_txt in zip(img_page_owners, ocr_res["pages"]):
             if ocr_txt:
@@ -435,13 +498,23 @@ def extract_text_offline(
 
         combined_text = "\n\n".join(merged_pages).strip()
         out_warnings = list(ocr_res["warnings"])
-        if total_chars > 0:
+        if digital_page_count > 0:
+            out_warnings.append(
+                f"PDF hỗn hợp ({digital_page_count} trang điện tử + {len(scan_page_set)} trang scan tại trang "
+                f"{', '.join(map(str, scan_page_set))}); hệ thống đã chạy WinRT OCR bổ sung cho các trang scan."
+            )
+        elif total_chars > 0:
             out_warnings.append(
                 f"PDF có lớp chữ điện tử rất ít ({total_chars} ký tự/{total_pages} trang, có thể chỉ là chân trang/tiêu đề); "
                 "hệ thống đã chạy WinRT OCR bổ sung trên ảnh trang scan."
             )
+        method_lbl = (
+            f"pypdf_mixed+winrt_ocr ({ocr_res['language_used']})"
+            if digital_page_count > 0
+            else f"pypdf_images+winrt_ocr ({ocr_res['language_used']})"
+        )
         return {
-            "method": f"pypdf_images+winrt_ocr ({ocr_res['language_used']})",
+            "method": method_lbl,
             "page_count": total_pages,
             "text": combined_text,
             "has_vietnamese_ocr": ocr_res["has_vietnamese"],

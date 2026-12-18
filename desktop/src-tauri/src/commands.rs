@@ -448,6 +448,8 @@ pub async fn ai_audit_package(
     option: String,
     package_label: String,
     include_ai: Option<bool>,
+    repeat_member: Option<String>,
+    repeat_members: Option<Vec<String>>,
     state: State<'_, AppState>,
 ) -> Result<serde_json::Value, AppError> {
     let cfg = state.get_config();
@@ -466,6 +468,8 @@ pub async fn ai_audit_package(
         base_url: cfg.ai_base_url,
         model: cfg.ai_model,
         include_ai: use_ai,
+        repeat_member: repeat_member.unwrap_or_default(),
+        repeat_members: repeat_members.unwrap_or_default(),
     };
     kisordoc::ai_audit_package(
         &state.http_client,

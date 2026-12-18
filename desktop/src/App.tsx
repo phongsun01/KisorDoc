@@ -576,6 +576,7 @@ function App() {
         "success",
         `${res.action === "updated" ? "Đã cập nhật" : "Đã thêm mới"} dòng ${res.row_index} trong ${res.file} (${res.sheet})!`
       );
+      (res.warnings || []).forEach((w) => addToast("warn", w));
       await Promise.all([refreshKisorApi(false, false), loadCheckpoints()]);
     } catch (e: any) {
       addToast("error", `Lỗi ghi Excel: ${e}`);
@@ -1278,10 +1279,12 @@ function App() {
     setAuditingPackage(true);
     setAuditReport(null);
     try {
+      const chosenMembers = isRepeatOption ? selectedTemplates : [];
       const res = await api.aiAuditPackage({
         option: selectedOption,
         packageLabel: selectedPackage,
         includeAi: useAi,
+        repeatMembers: chosenMembers,
       });
       setAuditReport(res);
       if (res.issues.length === 0) {
@@ -1825,7 +1828,8 @@ function App() {
         "success",
         `${res.action === "updated" ? "Đã cập nhật" : "Đã thêm"} dòng ${res.row_index} trong ${res.file} (${res.sheet})!`
       );
-      await refreshKisorApi(false, false);
+      (res.warnings || []).forEach((w) => addToast("warn", w));
+      await Promise.all([refreshKisorApi(false, false), loadCheckpoints()]);
     } catch (e: any) {
       addToast("error", `Lỗi ghi Excel: ${e}`);
     } finally {
@@ -2487,6 +2491,13 @@ function App() {
                       <div style={{ fontSize: "0.78rem", opacity: 0.78, marginTop: "2px" }}>
                         Sheet <code>{auditReport.sheet}</code> ({auditReport.filled_columns_count}{" "}
                         cột đã nhập / {auditReport.empty_columns_count} cột trống)
+                        {auditReport.audited_members && auditReport.audited_members.length > 0 && (
+                          <>
+                            {" "}
+                            • Thành viên Repeat ({auditReport.audited_members.length}):{" "}
+                            <strong>{auditReport.audited_members.join(", ")}</strong>
+                          </>
+                        )}
                         {auditReport.usage && (
                           <>
                             {" "}
@@ -3989,42 +4000,59 @@ function App() {
                         </div>
 
                         {extractPushResult && (
-                          <div
-                            className="conn-banner ok"
-                            style={{
-                              marginTop: "12px",
-                              display: "flex",
-                              justifyContent: "space-between",
-                              alignItems: "center",
-                              flexWrap: "wrap",
-                              gap: "8px",
-                            }}
-                          >
-                            <span>
-                              <strong>
-                                ✓{" "}
-                                {extractPushResult.action === "updated"
-                                  ? "Đã cập nhật"
-                                  : "Đã thêm mới"}{" "}
-                                dòng {extractPushResult.row_index}
-                              </strong>{" "}
-                              trong <code>{extractPushResult.file}</code> (
-                              {extractPushResult.sheet}) —{" "}
-                              {extractPushResult.written_columns.length} cột đã ghi!
-                            </span>
-                            {extractPushResult.checkpoint_id && (
-                              <button
-                                type="button"
-                                className="secondary-btn"
-                                style={{ padding: "4px 10px", fontSize: "0.8rem" }}
-                                onClick={() =>
-                                  handleUndoCheckpoint(extractPushResult.checkpoint_id!)
-                                }
-                                disabled={undoingId === extractPushResult.checkpoint_id}
+                          <div style={{ marginTop: "12px", display: "flex", flexDirection: "column", gap: "8px" }}>
+                            <div
+                              className="conn-banner ok"
+                              style={{
+                                marginTop: 0,
+                                display: "flex",
+                                justifyContent: "space-between",
+                                alignItems: "center",
+                                flexWrap: "wrap",
+                                gap: "8px",
+                              }}
+                            >
+                              <span>
+                                <strong>
+                                  ✓{" "}
+                                  {extractPushResult.action === "updated"
+                                    ? "Đã cập nhật"
+                                    : "Đã thêm mới"}{" "}
+                                  dòng {extractPushResult.row_index}
+                                </strong>{" "}
+                                trong <code>{extractPushResult.file}</code> (
+                                {extractPushResult.sheet}) —{" "}
+                                {extractPushResult.written_columns.length} cột đã ghi!
+                              </span>
+                              {extractPushResult.checkpoint_id && (
+                                <button
+                                  type="button"
+                                  className="secondary-btn"
+                                  style={{ padding: "4px 10px", fontSize: "0.8rem" }}
+                                  onClick={() =>
+                                    handleUndoCheckpoint(extractPushResult.checkpoint_id!)
+                                  }
+                                  disabled={undoingId === extractPushResult.checkpoint_id}
+                                >
+                                  <RotateCcw size={13} /> Hoàn tác ngay
+                                </button>
+                              )}
+                            </div>
+                            {(extractPushResult.warnings || []).map((w, idx) => (
+                              <div
+                                key={idx}
+                                style={{
+                                  fontSize: "0.81rem",
+                                  color: "#b45309",
+                                  background: "rgba(245, 158, 11, 0.1)",
+                                  border: "1px solid rgba(245, 158, 11, 0.35)",
+                                  borderRadius: "8px",
+                                  padding: "8px 12px",
+                                }}
                               >
-                                <RotateCcw size={13} /> Hoàn tác ngay
-                              </button>
-                            )}
+                                ⚠️ {w}
+                              </div>
+                            ))}
                           </div>
                         )}
                       </div>
@@ -4798,35 +4826,53 @@ function App() {
                     </div>
 
                     {lastPushResult && (
-                      <div
-                        className="conn-banner ok"
-                        style={{
-                          display: "flex",
-                          justifyContent: "space-between",
-                          alignItems: "center",
-                          flexWrap: "wrap",
-                          gap: "8px",
-                        }}
-                      >
-                        <span>
-                          <strong>
-                            ✓ {lastPushResult.action === "updated" ? "Đã cập nhật" : "Đã thêm mới"} dòng{" "}
-                            {lastPushResult.row_index}
-                          </strong>{" "}
-                          trong <code>{lastPushResult.file}</code> ({lastPushResult.sheet}) —{" "}
-                          {lastPushResult.written_columns.length} cột đã ghi. Dữ liệu đã được nạp lại!
-                        </span>
-                        {lastPushResult.checkpoint_id && (
-                          <button
-                            type="button"
-                            className="secondary-btn"
-                            style={{ padding: "4px 10px", fontSize: "0.8rem" }}
-                            onClick={() => handleUndoCheckpoint(lastPushResult.checkpoint_id!)}
-                            disabled={undoingId === lastPushResult.checkpoint_id}
+                      <div style={{ marginTop: "12px", display: "flex", flexDirection: "column", gap: "8px" }}>
+                        <div
+                          className="conn-banner ok"
+                          style={{
+                            marginTop: 0,
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            flexWrap: "wrap",
+                            gap: "8px",
+                          }}
+                        >
+                          <span>
+                            <strong>
+                              ✓ {lastPushResult.action === "updated" ? "Đã cập nhật" : "Đã thêm mới"} dòng{" "}
+                              {lastPushResult.row_index}
+                            </strong>{" "}
+                            trong <code>{lastPushResult.file}</code> ({lastPushResult.sheet}) —{" "}
+                            {lastPushResult.written_columns.length} cột đã ghi. Dữ liệu đã được nạp lại!
+                          </span>
+                          {lastPushResult.checkpoint_id && (
+                            <button
+                              type="button"
+                              className="secondary-btn"
+                              style={{ padding: "4px 10px", fontSize: "0.8rem" }}
+                              onClick={() => handleUndoCheckpoint(lastPushResult.checkpoint_id!)}
+                              disabled={undoingId === lastPushResult.checkpoint_id}
+                            >
+                              <RotateCcw size={13} /> Hoàn tác
+                            </button>
+                          )}
+                        </div>
+                        {(lastPushResult.warnings || []).map((w, idx) => (
+                          <div
+                            key={idx}
+                            style={{
+                              fontSize: "0.81rem",
+                              color: "#b45309",
+                              background: "rgba(245, 158, 11, 0.1)",
+                              border: "1px solid rgba(245, 158, 11, 0.35)",
+                              borderRadius: "8px",
+                              padding: "8px 12px",
+                            }}
                           >
-                            <RotateCcw size={13} /> Hoàn tác
-                          </button>
-                        )}
+                            ⚠️ {w}
+                          </div>
+                        ))}
                       </div>
                     )}
                   </div>

@@ -1182,13 +1182,14 @@ class AiExtractPreviewRequest(BaseModel):
 
 
 class AiAuditPackageRequest(BaseModel):
-    option:        str
-    package_label: str
-    provider:      str = "gemini"
-    base_url:      str = ""
-    model:         str = ""
-    include_ai:    bool = True
-    repeat_member: str = ""
+    option:         str
+    package_label:  str
+    provider:       str = "gemini"
+    base_url:       str = ""
+    model:          str = ""
+    include_ai:     bool = True
+    repeat_member:  str = ""
+    repeat_members: List[str] = []
 
 
 @app.get("/ai/ocr-status", tags=["ai"])
@@ -1263,6 +1264,7 @@ def api_ai_audit_package(
             model=body.model,
             include_ai=body.include_ai,
             repeat_member=body.repeat_member,
+            repeat_members=body.repeat_members,
         )
     except (ValueError, FileNotFoundError) as exc:
         raise HTTPException(status_code=400, detail=str(exc))

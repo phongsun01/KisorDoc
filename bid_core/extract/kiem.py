@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .chuan_hoa import chuan_hoa
 from .goi import GoiDaParse, load_goi
-from .lo import compute_lo_sha256, extract_dir, load_manifest
+from .lo import compute_lo_sha256, extract_dir, kiem_manifest_khop_goi, load_manifest
 from .mat_hang import gan_mat_hang, ranh_gioi
 from .quote import KHONG_KHOP, KHOP_MO, verify_quote
 
@@ -141,7 +141,7 @@ def save_lo(pkg_dir: str | Path, lo_id: str, data: dict | str) -> dict:
     data.setdefault("ma_tbmt", goi.ma_tbmt or goi.parsed_dir.parent.name)
     data["lo"] = lo_id
     data.setdefault("phien_ban_prompt", man["phien_ban_prompt"])
-    lo_sha = lo.get("content_sha256") or compute_lo_sha256(goi, lo["block_ids"])
+    lo_sha = compute_lo_sha256(goi, lo["block_ids"])
     data["lo_sha256"] = lo_sha
     bo = _strip_code_fields(data)
     errs = schema_errors(data)
@@ -272,11 +272,12 @@ def gop_ket_qua(pkg_dir: str | Path) -> dict:
                 f"File kết quả lô '{lo['id']}' không hợp lệ theo schema ({errs[0]}). "
                 f"Vui lòng chạy trích xuất lại lô '{lo['id']}'."
             )
+        live_sha = compute_lo_sha256(goi, lo["block_ids"])
         expected_sha = lo.get("content_sha256")
         actual_sha = data.get("lo_sha256")
-        if expected_sha and actual_sha != expected_sha:
+        if not actual_sha or actual_sha != live_sha or (expected_sha and expected_sha != live_sha):
             raise ValueError(
-                f"Nội dung lô '{lo['id']}' đã thay đổi sau lần trích trước. "
+                f"Kết quả cache của lô '{lo['id']}' thiếu mã băm hoặc không khớp với nội dung gói hiện tại. "
                 f"Vui lòng chạy lại Chia lô (/hsmt/prepare) và trích xuất lại lô '{lo['id']}'."
             )
         if data.get("model"):
@@ -290,6 +291,7 @@ def gop_ket_qua(pkg_dir: str | Path) -> dict:
             co_llm.append({**co, "lo": lo["id"]})
         khong_phai.update(data.get("khong_phai_yeu_cau", []) or [])
         da_doc.update(data.get("khoi_da_doc", []) or [])
+    kiem_manifest_khop_goi(goi, man)
     order = {b: i for i, b in enumerate(goi.khoi)}
     yeu_cau.sort(key=lambda y: order.get(y["block_id"], 10**9))
     rg = ranh_gioi(goi)

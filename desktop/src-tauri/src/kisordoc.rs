@@ -122,6 +122,10 @@ pub struct AiAuditPackageApiRequest {
     #[serde(default)]
     pub model: String,
     pub include_ai: bool,
+    #[serde(default)]
+    pub repeat_member: String,
+    #[serde(default)]
+    pub repeat_members: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -389,6 +389,49 @@ def list_excel_targets(cfg: AppConfig) -> List[Dict[str, Any]]:
     return targets
 
 
+def _detect_xlsx_rich_parts(xlsx_path: Path, wb: Any) -> List[str]:
+    """Phát hiện biểu đồ (kể cả chartEx Excel 2016+), hình ảnh, hình vẽ SmartArt/Shape, PivotTable, Slicer, Macro trong file .xlsx."""
+    import zipfile
+
+    kinds: List[str] = []
+    seen: set[str] = set()
+
+    def _add(label: str) -> None:
+        if label not in seen:
+            seen.add(label)
+            kinds.append(label)
+
+    try:
+        with zipfile.ZipFile(xlsx_path, "r") as zf:
+            for name in zf.namelist():
+                low = name.lower()
+                if low.startswith("xl/charts/") or low.startswith("xl/chartsheets/"):
+                    _add("biểu đồ")
+                elif low.startswith("xl/media/"):
+                    _add("hình ảnh")
+                elif low.startswith("xl/drawings/drawing") and low.endswith(".xml"):
+                    _add("hình vẽ/đối tượng đồ họa")
+                elif low.startswith("xl/pivottables/") or low.startswith("xl/pivotcache/"):
+                    _add("PivotTable")
+                elif low.startswith("xl/slicers/") or low.startswith("xl/timelines/"):
+                    _add("Slicer/Timeline")
+                elif low.endswith("vbaproject.bin"):
+                    _add("VBA Macro")
+    except Exception:
+        pass
+
+    if getattr(wb, "chartsheets", None):
+        _add("biểu đồ")
+    for s in getattr(wb, "worksheets", []):
+        if getattr(s, "_charts", None):
+            _add("biểu đồ")
+        if getattr(s, "_images", None):
+            _add("hình ảnh")
+        if getattr(s, "_pivots", None):
+            _add("PivotTable")
+    return kinds
+
+
 def write_msc_to_excel(
     cfg: AppConfig,
     filename: str,
@@ -422,13 +465,10 @@ def write_msc_to_excel(
         raise ValueError(f"Không tìm thấy sheet '{sheet_name}' trong '{clean_name}'.")
 
     warnings: List[str] = []
-    has_rich_objects = any(
-        bool(getattr(s, "_charts", None) or getattr(s, "_images", None) or getattr(s, "_pivots", None))
-        for s in wb.worksheets
-    )
-    if has_rich_objects:
+    rich_parts = _detect_xlsx_rich_parts(target_path, wb)
+    if rich_parts:
         warnings.append(
-            f"Workbook '{clean_name}' có chứa biểu đồ, hình ảnh hoặc PivotTable; lưu qua openpyxl có thể làm thay đổi đối tượng đồ họa. "
+            f"Workbook '{clean_name}' có chứa {', '.join(rich_parts)}; lưu qua openpyxl có thể làm mất hoặc thay đổi đối tượng đồ họa. "
             "Bản gốc đã được lưu trong Checkpoint để Hoàn tác 1 click nếu cần."
         )
 

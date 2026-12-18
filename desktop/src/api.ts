@@ -98,8 +98,11 @@ export interface AiAuditPackageResponse {
   package_label: string;
   package_id: string;
   sheet: string;
+  audited_members?: string[];
+  audited_rows_count?: number;
   filled_columns_count: number;
   empty_columns_count: number;
+  warnings?: string[];
   summary: string;
   issues: AiAuditIssue[];
   usage: AiUsageInfo | null;
@@ -596,6 +599,7 @@ export interface MscPushExcelResult {
   sheet: string;
   row_index: number;
   written_columns: string[];
+  warnings?: string[];
   checkpoint_id?: string | null;
 }
 
@@ -807,11 +811,15 @@ export const api = {
     option: string;
     packageLabel: string;
     includeAi?: boolean;
+    repeatMember?: string;
+    repeatMembers?: string[];
   }) =>
     invoke<AiAuditPackageResponse>("ai_audit_package", {
       option: payload.option,
       packageLabel: payload.packageLabel,
       includeAi: payload.includeAi ?? true,
+      repeatMember: payload.repeatMember ?? null,
+      repeatMembers: payload.repeatMembers ?? null,
     }),
   aiTemplateDiagnose: (payload: {
     option?: string;

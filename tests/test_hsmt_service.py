@@ -1404,3 +1404,278 @@ def test_d2_d3_d5_d8_d11_d13_d14_quote_digits_flags_checklist_mau_and_law(tmp_pa
                 assert res_cc and all(x["da_doi_chieu"] for x in res_cc), f"Lỗi đối chiếu căn cứ nhóm {nhom_cc}"
             load_kho.cache_clear()
 
+
+def test_a1_quote_drift_matching_orphan_sheet_and_rolling_backups(tmp_path):
+    """A1 nâng cao:
+    - AI trích lại lệch chữ trong quote (cùng block_id) vẫn giữ nguyên dữ liệu đã điền ở cả 4 sheet + file mẫu 21C.
+    - Dòng thực sự bị xóa khỏi HSMT được cất vào sheet `Du_lieu_cu_chua_khop` (không mất trắng).
+    - Sao lưu xoay vòng nhiều đời trong `_backups/` cho cả `TSKT_SO_SANH.xlsx` và `Mau21C_*.xlsx`.
+    """
+    from bid_core.extract.xuat import xuat_mau_hsmt, xuat_tskt_so_sanh
+
+    pkg_dir = _build_full_ehsmt_package(tmp_path / "IB2600889900")
+    parse_hsmt_package(pkg_dir, ocr_fallback=False)
+    prepare_hsmt_batches(pkg_dir)
+    goi = load_goi(pkg_dir)
+
+    cv_bids = [b for b in goi.chunks["05_chuong_v_tskt"] if len(goi.khoi[b].van_ban) >= 12]
+    assert len(cv_bids) >= 2
+    bid1, bid2 = cv_bids[0], cv_bids[1]
+    q1_orig = goi.khoi[bid1].van_ban
+    q2_orig = goi.khoi[bid2].van_ban
+
+    kq_v1 = {
+        "yeu_cau": [
+            {
+                "id": "YC-0001",
+                "block_id": bid1,
+                "chunk": "05_chuong_v_tskt",
+                "nhom": "ky_thuat",
+                "loai": "ky_thuat_cot_loi",
+                "loai_tieu_chi": "co_ban",
+                "tang_checklist": "A_truoc_dong_thau",
+                "hinh_thuc_nop": "scan",
+                "phan_lo": "PP2600507468",
+                "noi_dung": "Công suất phát tia tối đa tối thiểu 32 kW",
+                "quote": q1_orig,
+                "trang_thai_quote": "khop_mo",
+                "diem_khop": 0.96,
+                "nguon": goi.khoi[bid1].nguon,
+                "do_tin_cay": 0.72,
+                "needs_review": True,
+                "ly_do_xem_lai": ["độ tin cậy LLM 0.72 < 0.8"],
+                "tai_lieu_yeu_cau": ["Catalogue"],
+                "thong_so": [
+                    {
+                        "tham_so": "Công suất phát tia tối đa",
+                        "toan_tu": ">=",
+                        "gia_tri": "32",
+                        "don_vi": "kW",
+                        "quote": q1_orig,
+                        "block_id": bid1,
+                        "trang_thai_quote": "khop_mo",
+                        "chuan_hoa": None,
+                    }
+                ],
+            },
+            {
+                "id": "YC-0002",
+                "block_id": bid2,
+                "chunk": "05_chuong_v_tskt",
+                "nhom": "ky_thuat",
+                "loai": "bat_buoc",
+                "loai_tieu_chi": "co_ban",
+                "tang_checklist": None,
+                "hinh_thuc_nop": "khong_nop",
+                "phan_lo": "PP2600507468",
+                "noi_dung": "Yêu cầu sẽ bị xóa ở lần 3 để kiểm tra sheet mồ côi",
+                "quote": q2_orig,
+                "trang_thai_quote": "khop",
+                "diem_khop": 1.0,
+                "nguon": goi.khoi[bid2].nguon,
+                "do_tin_cay": 0.95,
+                "needs_review": False,
+                "ly_do_xem_lai": [],
+                "tai_lieu_yeu_cau": [],
+                "thong_so": [],
+            },
+        ],
+        "hang_doi_duyet": [],
+    }
+    tskt_xlsx = tmp_path / "out_a1" / "TSKT_SO_SANH.xlsx"
+    mau_meta = {
+        "ten_mau": "Mẫu số 21C",
+        "tieu_de": "Bảng đáp ứng kỹ thuật",
+        "cot": ["STT", "Yêu cầu E-HSMT", "Đề xuất E-HSDT", "Ghi chú"],
+        "thong_tin_chung": [],
+    }
+
+    # Lần 1: Xuất bảng và giả lập người dùng điền vào cả 4 sheet + file mẫu 21C
+    xuat_tskt_so_sanh(goi, kq_v1, [], tskt_xlsx)
+    mau_paths_1 = xuat_mau_hsmt(goi, kq_v1, mau_meta, tmp_path / "out_a1")
+    mau_xlsx = mau_paths_1[0]
+
+    wb = openpyxl.load_workbook(tskt_xlsx)
+    wb["Can_xem"].cell(row=4, column=9, value="Đúng: giữ yêu cầu 32kW")
+    # Tìm dòng bid1 trong Checklist_NopThau
+    for r_idx in range(2, wb["Checklist_NopThau"].max_row + 1):
+        if f"[{bid1}]" in str(wb["Checklist_NopThau"].cell(row=r_idx, column=4).value or ""):
+            wb["Checklist_NopThau"].cell(row=r_idx, column=7, value="KS. Minh")
+            wb["Checklist_NopThau"].cell(row=r_idx, column=8, value="[x]")
+            wb["Checklist_NopThau"].cell(row=r_idx, column=9, value="20/12/2026")
+    # Điền cả dòng bid1 và bid2 ở TSKT_SoSanh
+    for r_idx in range(2, wb["TSKT_SoSanh"].max_row + 1):
+        b_val = wb["TSKT_SoSanh"].cell(row=r_idx, column=14).value
+        if b_val == bid1:
+            wb["TSKT_SoSanh"].cell(row=r_idx, column=12, value="DRX-Revolution 32kW (Tr.14)")
+            wb["TSKT_SoSanh"].cell(row=r_idx, column=13, value="Đạt")
+        elif b_val == bid2:
+            wb["TSKT_SoSanh"].cell(row=r_idx, column=12, value="Đề xuất ở khối sắp bị xóa")
+            wb["TSKT_SoSanh"].cell(row=r_idx, column=13, value="Đạt")
+    wb["Can_xem_lai"].cell(row=2, column=8, value="Đã đối chiếu bản cứng")
+    wb.save(tskt_xlsx)
+    wb.close()
+
+    wb_m = openpyxl.load_workbook(mau_xlsx)
+    ws_m = wb_m.active
+    for r_idx in range(1, ws_m.max_row + 1):
+        if isinstance(ws_m.cell(row=r_idx, column=1).value, int):
+            cmt = ws_m.cell(row=r_idx, column=2).comment
+            if cmt and f"| {bid1} |" in cmt.text:
+                ws_m.cell(row=r_idx, column=3, value="Chào 32 kW chuẩn hãng")
+                ws_m.cell(row=r_idx, column=4, value="Trang 14")
+    wb_m.save(mau_xlsx)
+    wb_m.close()
+
+    # Lần 2: AI trích lại cùng `bid1` nhưng chép lệch quote VÀ đổi nhẹ tên thông số
+    q1_drifted = q1_orig[: max(8, len(q1_orig) // 2)] + " (AI trích lệch một vài chữ)"
+    kq_v2 = json.loads(json.dumps(kq_v1))
+    kq_v2["yeu_cau"][0]["quote"] = q1_drifted
+    kq_v2["yeu_cau"][0]["thong_so"][0]["quote"] = q1_drifted
+    kq_v2["yeu_cau"][0]["thong_so"][0]["tham_so"] = "Công suất máy phát tia X tối đa"
+    # Giả lập văn bản khối trên mẫu 21C cũng thay đổi nhẹ khi re-parse cùng block_id
+    orig_vb_bid1 = goi.khoi[bid1].van_ban
+    goi.khoi[bid1].van_ban = orig_vb_bid1 + " (bổ sung dấu chấm)"
+    try:
+        xuat_tskt_so_sanh(goi, kq_v2, [], tskt_xlsx)
+        xuat_mau_hsmt(goi, kq_v2, mau_meta, tmp_path / "out_a1")
+    finally:
+        goi.khoi[bid1].van_ban = orig_vb_bid1
+
+    wb2 = openpyxl.load_workbook(tskt_xlsx, data_only=True)
+    assert wb2["Can_xem"].cell(row=4, column=9).value == "Đúng: giữ yêu cầu 32kW"
+    cl_matched = [
+        (
+            wb2["Checklist_NopThau"].cell(row=r, column=7).value,
+            wb2["Checklist_NopThau"].cell(row=r, column=8).value,
+            wb2["Checklist_NopThau"].cell(row=r, column=9).value,
+        )
+        for r in range(2, wb2["Checklist_NopThau"].max_row + 1)
+        if f"[{bid1}]" in str(wb2["Checklist_NopThau"].cell(row=r, column=4).value or "")
+    ]
+    assert cl_matched == [("KS. Minh", "[x]", "20/12/2026")]
+    tskt_bid1 = [
+        (
+            wb2["TSKT_SoSanh"].cell(row=r, column=12).value,
+            wb2["TSKT_SoSanh"].cell(row=r, column=13).value,
+        )
+        for r in range(2, wb2["TSKT_SoSanh"].max_row + 1)
+        if wb2["TSKT_SoSanh"].cell(row=r, column=14).value == bid1
+    ]
+    assert tskt_bid1 == [("DRX-Revolution 32kW (Tr.14)", "Đạt")]
+    assert wb2["Can_xem_lai"].cell(row=2, column=8).value == "Đã đối chiếu bản cứng"
+    assert "Du_lieu_cu_chua_khop" not in wb2.sheetnames  # Khớp hết, không sinh dòng mồ côi
+    wb2.close()
+
+    wb_m2 = openpyxl.load_workbook(mau_xlsx, data_only=True)
+    mau_vals = [
+        (r[2], r[3])
+        for r in wb_m2.active.iter_rows(values_only=True)
+        if r and len(r) >= 4 and isinstance(r[0], int) and r[2]
+    ]
+    assert ("Chào 32 kW chuẩn hãng", "Trang 14") in mau_vals
+    wb_m2.close()
+
+    # Lần 3: Xóa hẳn yêu cầu `bid2` -> dữ liệu người dùng ở `bid2` phải vào `Du_lieu_cu_chua_khop` và `_backups/` có >= 2 đời cho TSKT_SO_SANH + >= 2 đời cho Mau21C!
+    kq_v3 = {"yeu_cau": [kq_v2["yeu_cau"][0]], "hang_doi_duyet": []}
+    xuat_tskt_so_sanh(goi, kq_v3, [], tskt_xlsx)
+    xuat_mau_hsmt(goi, kq_v3, mau_meta, tmp_path / "out_a1")
+
+    wb3 = openpyxl.load_workbook(tskt_xlsx, data_only=True)
+    assert "Du_lieu_cu_chua_khop" in wb3.sheetnames
+    orphan_rows = list(wb3["Du_lieu_cu_chua_khop"].iter_rows(min_row=2, values_only=True))
+    assert any("Đề xuất ở khối sắp bị xóa" in str(r[3] or "") for r in orphan_rows)
+    wb3.close()
+
+    backup_dir = tmp_path / "out_a1" / "_backups"
+    assert len(list(backup_dir.glob("TSKT_SO_SANH_*.xlsx"))) == 2
+    assert len(list(backup_dir.glob(f"{mau_xlsx.stem}_*.xlsx"))) == 2
+
+
+def test_a2_e8_legacy_unhashed_cache_reparse_without_prepare_and_schema_flags(tmp_path):
+    """A2 + E8 nâng cao:
+    - Gói từ bản cũ chưa có `content_sha256`/`lo_sha256` hoặc vừa re-parse nhưng chưa chạy lại Chia lô mà bấm `/hsmt/check` thẳng -> PHẢI chặn 400 (không dùng cache cũ).
+    - Mọi `loai_co` trong JSON Schema đều có ánh xạ trong `CAN_CU_THEO_LOAI_CO` (kể cả `khac`, `tuong_duong_thieu_noi_ham`, `mua_them_thieu_so_luong`, `vuot_30_chap_nhan_duoc`...).
+    """
+    from bid_core.extract.co import CAN_CU_THEO_LOAI_CO
+
+    schema_path = Path(__file__).resolve().parents[1] / "bid_core" / "references" / "hsmt_extract.schema.json"
+    schema_obj = json.loads(schema_path.read_text(encoding="utf-8"))
+    co_enums = set(schema_obj["$defs"]["co"]["properties"]["loai_co"]["enum"])
+    assert co_enums <= set(CAN_CU_THEO_LOAI_CO.keys())
+
+    pkg_dir = _build_full_ehsmt_package(tmp_path / "IB2600889900")
+    parse_hsmt_package(pkg_dir, ocr_fallback=False)
+    prepare_hsmt_batches(pkg_dir)
+
+    goi = load_goi(pkg_dir)
+    man_path = pkg_dir / "_parsed" / "extract" / "manifest.json"
+    man = json.loads(man_path.read_text(encoding="utf-8"))
+    lo0 = man["lo"][0]
+    lo_id = lo0["id"]
+    bid0 = next(b for b in lo0["block_ids"] if len(goi.khoi[b].van_ban) >= 10)
+    save_lo(
+        pkg_dir,
+        lo_id,
+        {
+            "khoi_da_doc": lo0["block_ids"],
+            "yeu_cau": [
+                {
+                    "block_id": bid0,
+                    "quote": goi.khoi[bid0].van_ban,
+                    "noi_dung": "Yêu cầu hợp lệ ban đầu",
+                    "nhom": "yeu_cau_chung",
+                    "loai": "bat_buoc",
+                }
+            ],
+        },
+    )
+    # Khi đồng bộ đầy đủ -> /hsmt/check thành công 200
+    assert client.post("/hsmt/check", json={"pkg_dir": str(pkg_dir)}).status_code == 200
+
+    # Kịch bản 1 (A2): Parse lại với nội dung thay đổi NHƯNG KHÔNG chạy Chia lô (/hsmt/prepare) mà bấm thẳng Tổng hợp (/hsmt/check)
+    # (lúc này trong manifest cũ và llm/<lo>.json cũ vẫn khớp nhau old_sha == old_sha, chỉ khác live_sha của bản parse mới!)
+    mod_pages = _sample_webform_pages()
+    mod_pages[6][1] = "E-CDNT 1.1 Tên gói thầu đã sửa đổi trực tiếp trên bản parse mới năm 2027."
+    _write_unicode_pdf(pkg_dir / "E-HSMT hồ sơ mời thầu IB2600889900.pdf", mod_pages)
+    parse_hsmt_package(pkg_dir, ocr_fallback=False)
+
+    r_skip_prep = client.post("/hsmt/check", json={"pkg_dir": str(pkg_dir)})
+    assert r_skip_prep.status_code == 400
+    assert "Chia lô" in r_skip_prep.json()["detail"]
+
+    # Kịch bản 2 (A2): Giả lập cache từ phiên bản cũ (manifest không có `content_sha256`, file llm/*.json không có `lo_sha256`)
+    prepare_hsmt_batches(pkg_dir)
+    goi2 = load_goi(pkg_dir)
+    man2 = json.loads(man_path.read_text(encoding="utf-8"))
+    lo2 = man2["lo"][0]
+    bid2 = next(b for b in lo2["block_ids"] if len(goi2.khoi[b].van_ban) >= 10)
+    save_lo(
+        pkg_dir,
+        lo2["id"],
+        {
+            "khoi_da_doc": lo2["block_ids"],
+            "yeu_cau": [
+                {
+                    "block_id": bid2,
+                    "quote": goi2.khoi[bid2].van_ban,
+                    "noi_dung": "Yêu cầu giả lập bản cũ",
+                    "nhom": "yeu_cau_chung",
+                    "loai": "bat_buoc",
+                }
+            ],
+        },
+    )
+    for item in man2["lo"]:
+        item.pop("content_sha256", None)
+    man_path.write_text(json.dumps(man2, ensure_ascii=False, indent=1), encoding="utf-8")
+    llm_json_path = pkg_dir / "_parsed" / "extract" / "llm" / f"{lo2['id']}.json"
+    legacy_llm = json.loads(llm_json_path.read_text(encoding="utf-8"))
+    legacy_llm.pop("lo_sha256", None)
+    llm_json_path.write_text(json.dumps(legacy_llm, ensure_ascii=False, indent=1), encoding="utf-8")
+
+    r_legacy = client.post("/hsmt/check", json={"pkg_dir": str(pkg_dir)})
+    assert r_legacy.status_code == 400
+    assert "Chia lô" in r_legacy.json()["detail"]
+
+

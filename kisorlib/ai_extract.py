@@ -658,6 +658,26 @@ def run_deterministic_package_audit(row_data: Dict[str, Any], raw_excel_row: Dic
     return issues
 
 
+def _split_row_for_audit(row_obj: Dict[str, Any]) -> tuple[Dict[str, Any], List[str]]:
+    """Tách các cột đã có dữ liệu vs cột đang để trống (xử lý cả pandas NaN và NaT)."""
+    import pandas as pd
+
+    non_empty: Dict[str, Any] = {}
+    empty_cols: List[str] = []
+    for k, v in row_obj.items():
+        is_na = v is None or (not isinstance(v, (str, bytes)) and bool(pd.isna(v)))
+        if is_na or str(v).strip() in ("", "None", "nan", "NaT"):
+            empty_cols.append(k)
+        else:
+            if isinstance(v, (datetime, date)):
+                non_empty[k] = v.strftime("%d/%m/%Y")
+            elif isinstance(v, float) and v.is_integer():
+                non_empty[k] = int(v)
+            else:
+                non_empty[k] = v
+    return non_empty, empty_cols
+
+
 def audit_package_row(
     cfg: AppConfig,
     option: str,
@@ -668,14 +688,26 @@ def audit_package_row(
     model: str = "",
     include_ai: bool = True,
     repeat_member: str = "",
+    repeat_members: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
-    Rà soát dữ liệu gói thầu đang chọn trong tab Tạo hồ sơ:
-    - Chạy kiểm tra tất định (Lớp 1).
+    Rà soát dữ liệu gói thầu đang chọn trong tab Tạo hồ sơ (hỗ trợ đầy đủ quy trình thường và quy trình Repeat):
+    - Chạy kiểm tra tất định (Lớp 1) trên từng dòng thành viên được chọn (hoặc toàn bộ thành viên nếu chưa chọn).
     - Gọi AI kiểm tra logic nghiệp vụ đấu thầu (Lớp 2) nếu include_ai=True.
     """
     if not option or not package_label:
         raise ValueError("Vui lòng chọn Quy trình và Gói dữ liệu cần rà soát.")
+
+    from .utils import _parse_repeat_sheet_config, _str
+
+    requested_members: List[str] = []
+    for m in repeat_members or []:
+        mc = str(m or "").strip()
+        if mc and mc not in requested_members:
+            requested_members.append(mc)
+    single_mc = str(repeat_member or "").strip()
+    if single_mc and single_mc not in requested_members:
+        requested_members.append(single_mc)
 
     audit_warnings: List[str] = []
     ds = DataSet(cfg)
@@ -684,8 +716,24 @@ def audit_package_row(
         opt_cfg = svc.get_option_config(option)
         sheet = opt_cfg.get("sheet", cfg.DataSheet)
         key_id = opt_cfg.get("key_id", cfg.DefaultKeyId)
-        left_key, right_key = _parse_repeat_key_id(key_id)
-        show_fmt = (opt_cfg.get("show") or "").split("|")[0].strip()
+        left_key, parsed_right_key = _parse_repeat_key_id(key_id)
+        has_composite_key = "|" in (key_id or "")
+        right_key = parsed_right_key if has_composite_key else ""
+        left_sheet, right_sheet, join_key = _parse_repeat_sheet_config(opt_cfg)
+        right_join_col = (
+            join_key.split("=", 1)[1].strip()
+            if (join_key and "=" in join_key)
+            else (join_key or left_key)
+        )
+        raw_show = opt_cfg.get("show") or ""
+        show_fmt = raw_show.split("|")[0].strip()
+        member_show_fmt = raw_show.split("|", 1)[1].strip() if "|" in raw_show else ""
+        is_repeat = bool(
+            right_sheet
+            or has_composite_key
+            or "|" in raw_show
+            or (opt_cfg.get("type") or "").strip().lower() == "repeat"
+        )
 
         rows = ds.query(resolve_sheet_query(sheet))
         matching_rows: List[Dict[str, Any]] = []
@@ -698,68 +746,150 @@ def audit_package_row(
         if not matching_rows:
             raise ValueError(f"Không tìm thấy gói '{package_label}' trong sheet '{sheet}'.")
 
-        matched_row = matching_rows[0]
-        clean_member = (repeat_member or "").strip()
-        if right_key and len(matching_rows) > 1:
-            if clean_member:
-                specific = next(
-                    (r for r in matching_rows if str(r.get(right_key, "")).strip() == clean_member),
-                    None,
-                )
-                if specific is not None:
-                    matched_row = specific
-                else:
+        def _member_label(row_dict: Dict[str, Any], idx_fallback: int) -> str:
+            if member_show_fmt:
+                formatted = safe_format(member_show_fmt, {k: _str(v) for k, v in row_dict.items()}).strip()
+                if formatted:
+                    return formatted
+            if right_key:
+                rv = _str(row_dict.get(right_key)).strip()
+                if rv:
+                    return rv
+            if not is_repeat:
+                return ""
+            return f"Dòng #{idx_fallback}"
+
+        def _matches_target(row_dict: Dict[str, Any], lbl: str, target: str) -> bool:
+            if lbl and lbl == target:
+                return True
+            if right_key and _str(row_dict.get(right_key)).strip() == target:
+                return True
+            return False
+
+        labeled_rows: List[tuple[str, Dict[str, Any]]] = [
+            (_member_label(r, idx), r) for idx, r in enumerate(matching_rows, 1)
+        ]
+
+        selected_pairs: List[tuple[str, Dict[str, Any]]] = []
+        if is_repeat and len(labeled_rows) > 1:
+            if requested_members:
+                unmatched_targets: List[str] = []
+                used_indices: set[int] = set()
+                for target in requested_members:
+                    found_any = False
+                    for r_i, (m_lbl, r_obj) in enumerate(labeled_rows):
+                        if _matches_target(r_obj, m_lbl, target):
+                            found_any = True
+                            if r_i not in used_indices:
+                                used_indices.add(r_i)
+                                selected_pairs.append((m_lbl or target, r_obj))
+                    if not found_any:
+                        unmatched_targets.append(target)
+                if unmatched_targets:
                     audit_warnings.append(
-                        f"Không tìm thấy thành viên '{clean_member}' ở cột '{right_key}'; đang rà soát dòng đầu tiên của gói '{package_label}'."
+                        f"Không tìm thấy thành viên Repeat: {', '.join(unmatched_targets)} trong gói '{package_label}'."
+                    )
+                if not selected_pairs:
+                    selected_pairs = list(labeled_rows)
+                    audit_warnings.append(
+                        f"Đang rà soát toàn bộ {len(labeled_rows)} thành viên của gói '{package_label}'."
                     )
             else:
-                first_member = str(matched_row.get(right_key, "")).strip()
+                selected_pairs = list(labeled_rows)
+        elif requested_members and is_repeat and len(labeled_rows) == 1:
+            m_lbl0, r0 = labeled_rows[0]
+            if not any(_matches_target(r0, m_lbl0, t) for t in requested_members):
                 audit_warnings.append(
-                    f"Gói '{package_label}' là quy trình Repeat có {len(matching_rows)} dòng thành viên trùng nhãn; "
-                    f"hệ thống đang rà soát dòng đầu tiên ({right_key}='{first_member}')."
+                    f"Không tìm thấy thành viên '{', '.join(requested_members)}'; đang rà soát dòng duy nhất của gói '{package_label}'."
                 )
+            selected_pairs = labeled_rows
+        else:
+            selected_pairs = [labeled_rows[0]]
 
-        pkg_id_val = str(matched_row.get(left_key, "")).strip()
-        right_val = str(matched_row.get(right_key, "")).strip() if right_key else ""
+        pkg_id_val = str(selected_pairs[0][1].get(left_key, "")).strip()
     finally:
         ds.close()
 
-    # Tách các cột đã có dữ liệu vs cột đang để trống (xử lý cả pandas NaN và NaT)
-    import pandas as pd
+    multi_member = len(selected_pairs) > 1
+    audited_members = [lbl for lbl, _ in selected_pairs if lbl]
 
-    non_empty: Dict[str, Any] = {}
-    empty_cols: List[str] = []
-    for k, v in matched_row.items():
-        is_na = v is None or (not isinstance(v, (str, bytes)) and bool(pd.isna(v)))
-        if is_na or str(v).strip() in ("", "None", "nan", "NaT"):
-            empty_cols.append(k)
-        else:
-            if isinstance(v, (datetime, date)):
-                non_empty[k] = v.strftime("%d/%m/%Y")
-            elif isinstance(v, float) and v.is_integer():
-                non_empty[k] = int(v)
-            else:
-                non_empty[k] = v
-
-    raw_excel_row = _inspect_raw_excel_row(
+    primary_sheet_name = (left_sheet or sheet.split("|")[0]).strip()
+    base_raw_excel = _inspect_raw_excel_row(
         cfg,
-        sheet.split("|")[0].strip(),
+        primary_sheet_name,
         left_key,
         pkg_id_val,
-        right_key=right_key or "",
-        right_val=right_val,
+        right_key="" if right_sheet else (right_key or ""),
+        right_val="" if right_sheet else (str(selected_pairs[0][1].get(right_key, "")).strip() if right_key else ""),
     )
-    issues = run_deterministic_package_audit(non_empty, raw_excel_row)
+
+    issues: List[Dict[str, str]] = []
+    seen_issue_sigs: set[tuple[str, str, str]] = set()
+    per_member_non_empty: List[tuple[str, Dict[str, Any]]] = []
+    first_non_empty: Dict[str, Any] = {}
+    first_empty_cols: List[str] = []
+
+    for idx, (m_lbl, r_obj) in enumerate(selected_pairs):
+        cur_non_empty, cur_empty = _split_row_for_audit(r_obj)
+        if idx == 0:
+            first_non_empty = cur_non_empty
+            first_empty_cols = cur_empty
+        per_member_non_empty.append((m_lbl, cur_non_empty))
+
+        merged_raw = dict(base_raw_excel)
+        r_val = str(r_obj.get(right_key, "")).strip() if right_key else ""
+        if right_sheet and right_join_col:
+            member_raw = _inspect_raw_excel_row(
+                cfg,
+                right_sheet,
+                right_join_col,
+                pkg_id_val,
+                right_key=right_key or "",
+                right_val=r_val,
+            )
+            merged_raw.update(member_raw)
+        elif not right_sheet and right_key and r_val:
+            merged_raw = _inspect_raw_excel_row(
+                cfg,
+                primary_sheet_name,
+                left_key,
+                pkg_id_val,
+                right_key=right_key,
+                right_val=r_val,
+            )
+
+        row_issues = run_deterministic_package_audit(cur_non_empty, merged_raw)
+        for it in row_issues:
+            # Nếu lỗi thuộc cột chung của gói (giống hệt ở mọi thành viên), chỉ báo 1 lần không lặp N lần
+            is_shared_col = it["field"] in base_raw_excel
+            sig = (
+                it["severity"],
+                it["field"] if is_shared_col else f"{m_lbl}:{it['field']}",
+                it["message"],
+            )
+            if sig in seen_issue_sigs:
+                continue
+            seen_issue_sigs.add(sig)
+            tagged_field = (
+                f"[{m_lbl}] {it['field']}"
+                if (multi_member and m_lbl and not is_shared_col)
+                else it["field"]
+            )
+            issues.append({**it, "field": tagged_field})
+
     for w_msg in audit_warnings:
         issues.append(
             {
                 "severity": "info",
                 "field": right_key or left_key,
                 "message": w_msg,
-                "suggestion": "Kiểm tra thêm các thành viên còn lại nếu đây là quy trình lặp (Repeat).",
+                "suggestion": "Kiểm tra danh sách thành viên được tích chọn ở quy trình lặp (Repeat).",
                 "source": "rule",
             }
         )
+
+    non_empty = first_non_empty
+    empty_cols = first_empty_cols
 
     usage_dict: Optional[Dict[str, Any]] = None
     ai_summary = ""
@@ -784,10 +914,39 @@ def audit_package_row(
             if empty_cols_truncated
             else ""
         )
+
+        repeat_block = ""
+        if multi_member:
+            common_keys = {
+                k
+                for k, v in first_non_empty.items()
+                if all(m_data.get(k) == v for _, m_data in per_member_non_empty[1:])
+            }
+            shared_payload = {k: v for k, v in first_non_empty.items() if k in common_keys}
+            member_diffs = [
+                {
+                    "_thanh_vien": m_lbl or f"#{idx + 1}",
+                    **{k: v for k, v in m_data.items() if k not in common_keys},
+                }
+                for idx, (m_lbl, m_data) in enumerate(per_member_non_empty[:30])
+            ]
+            data_section = (
+                f"THÔNG TIN CHUNG CỦA GÓI ({len(shared_payload)} cột):\n"
+                f"{json.dumps(shared_payload, ensure_ascii=False, indent=2)}\n\n"
+                f"DANH SÁCH THÀNH VIÊN REPEAT ĐANG RÀ SOÁT ({len(per_member_non_empty)} thành viên):\n"
+                f"{json.dumps(member_diffs, ensure_ascii=False, indent=2)}"
+            )
+            repeat_block = "\n4. Kiểm tra thông tin từng thành viên Repeat (họ tên, chức vụ, phân công, chứng chỉ hành nghề đấu thầu nếu có)."
+        else:
+            member_note = f" — Thành viên: '{audited_members[0]}'" if audited_members else ""
+            data_section = (
+                f"DỮ LIỆU ĐÃ NHẬP{member_note} ({len(non_empty)} cột):\n"
+                f"{json.dumps(non_empty, ensure_ascii=False, indent=2)}"
+            )
+
         user_prompt = f"""Rà soát dòng dữ liệu gói thầu '{package_label}' (Sheet: '{sheet}'):
 
-DỮ LIỆU ĐÃ NHẬP ({len(non_empty)} cột):
-{json.dumps(non_empty, ensure_ascii=False, indent=2)}
+{data_section}
 
 CÁC CỘT ĐANG ĐỂ TRỐNG ({len(empty_cols)} cột):
 {empty_cols_display}
@@ -798,7 +957,7 @@ CÁC LỖI ĐÃ ĐƯỢC HỆ THỐNG QUY TẮC BẮT TRƯỚC (KHÔNG LẶP L�
 Hãy kiểm tra thêm:
 1. Sự nhất quán giữa Hình thức LCNT / GoiThau_HTDT / Phương thức đấu thầu (VD: Chào giá trực tuyến rút gọn / Chỉ định thầu rút gọn thường không có phương thức 1 giai đoạn 2 túi hồ sơ; Đấu thầu rộng rãi cần có số TBMT IB... khi đã tới bước mời thầu).
 2. Sự nhất quán giữa Thời gian thực hiện gói thầu và Thời gian thực hiện HĐ, hoặc thông tin nhà thầu / mã số thuế / số hiệu văn bản.
-3. Lỗi chính tả nghiêm trọng hoặc đơn vị tiền tệ/thời gian ghi bất thường.
+3. Lỗi chính tả nghiêm trọng hoặc đơn vị tiền tệ/thời gian ghi bất thường.{repeat_block}
 
 ĐỊNH DẠNG JSON TRẢ VỀ:
 {{
@@ -860,6 +1019,8 @@ Hãy kiểm tra thêm:
         "package_label": package_label,
         "package_id": pkg_id_val,
         "sheet": sheet,
+        "audited_members": audited_members,
+        "audited_rows_count": len(selected_pairs),
         "filled_columns_count": len(non_empty),
         "empty_columns_count": len(empty_cols),
         "empty_columns_truncated": empty_cols_truncated,

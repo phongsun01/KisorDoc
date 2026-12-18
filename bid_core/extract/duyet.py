@@ -65,8 +65,16 @@ def doc_quyet_dinh(xlsx: str | Path) -> list[dict]:
         if o is None or not str(o).strip():
             continue
         hd, nd = phan_tich(o)
-        out.append({"ma": str(r[COT_MA - 1]), "o": str(o).strip(), "hanh_dong": hd, "noi_dung": nd,
-                    "loai_viec": r[1], "noi_dung_dong": r[3]})
+        out.append({
+            "ma": str(r[COT_MA - 1]),
+            "o": str(o).strip(),
+            "hanh_dong": hd,
+            "noi_dung": nd,
+            "loai_viec": r[1],
+            "noi_dung_dong": r[3],
+            "quote_dong": "" if len(r) < 5 or r[4] is None else str(r[4]),
+            "nguon_dong": "" if len(r) < 6 or r[5] is None else str(r[5]),
+        })
     wb.close()
     return out
 
